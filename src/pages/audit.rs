@@ -70,12 +70,15 @@ pub struct PageAuditOptions {
     /// Maximum allowed consecutive chunks on the same page before flagging `ExcessiveRepetition`.
     /// Must be `>= 1`.
     pub max_consecutive: usize,
+    /// Locale rules for case folding and diacritic normalization during heading comparisons.
+    pub locale: Locale,
 }
 
 impl Default for PageAuditOptions {
     fn default() -> Self {
         Self {
             max_consecutive: DEFAULT_MAX_CONSECUTIVE,
+            locale: Locale::Default,
         }
     }
 }
@@ -171,7 +174,7 @@ pub fn audit_chunk_pages(chunks: &[Chunk], options: &PageAuditOptions) -> Result
             .first()
             .map(|h| h.trim())
             .filter(|h| !h.is_empty());
-        let curr_top_norm = curr_top_raw.map(normalize_audit_heading);
+        let curr_top_norm = curr_top_raw.map(|h| normalize_audit_heading(h, options.locale));
 
         if let (Some(prev_page), Some(prev_top_norm), Some(curr_top_norm_val)) = (
             state.prev_page,
@@ -203,7 +206,7 @@ pub fn audit_chunk_pages(chunks: &[Chunk], options: &PageAuditOptions) -> Result
             if chunk.metadata.heading_path.len() >= 2 {
                 let mut ghost_reported = false;
                 for sub_heading in chunk.metadata.heading_path.iter().skip(1).rev() {
-                    let norm_sub = normalize_audit_heading(sub_heading);
+                    let norm_sub = normalize_audit_heading(sub_heading, options.locale);
                     if norm_sub.is_empty() {
                         continue;
                     }
@@ -308,8 +311,8 @@ fn flush_repetition_streak(
     state.streak_count = 0;
 }
 
-fn normalize_audit_heading(heading: &str) -> String {
-    let f = fuzzy_key(heading, Locale::Default);
+fn normalize_audit_heading(heading: &str, locale: Locale) -> String {
+    let f = fuzzy_key(heading, locale);
     if !f.is_empty() {
         f
     } else {

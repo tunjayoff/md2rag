@@ -117,14 +117,21 @@ fn scan_body(body: &str) -> (Vec<ParsedHeading>, Vec<PageMarker>) {
     let mut headings = Vec::new();
     let mut page_markers = Vec::new();
 
+    let mut container_depth: usize = 0;
     let mut active_heading: Option<(u8, usize, String)> = None;
 
     for (event, range) in Parser::new_ext(body, markdown_options()).into_offset_iter() {
         match event {
-            Event::Start(Tag::Heading { level, .. }) => {
+            Event::Start(Tag::BlockQuote(_)) | Event::Start(Tag::Item) => {
+                container_depth += 1;
+            }
+            Event::End(TagEnd::BlockQuote(_)) | Event::End(TagEnd::Item) => {
+                container_depth = container_depth.saturating_sub(1);
+            }
+            Event::Start(Tag::Heading { level, .. }) if container_depth == 0 => {
                 active_heading = Some((heading_level_to_u8(level), range.start, String::new()));
             }
-            Event::End(TagEnd::Heading(_)) => {
+            Event::End(TagEnd::Heading(_)) if container_depth == 0 => {
                 if let Some((level, start, title)) = active_heading.take() {
                     headings.push(ParsedHeading {
                         level,

@@ -75,6 +75,10 @@ pub struct PagesAuditArgs {
     #[arg(long, default_value_t = DEFAULT_MAX_CONSECUTIVE)]
     pub max_consecutive: usize,
 
+    /// Locale rules used for heading normalization during auditing.
+    #[arg(long, value_enum, default_value_t = Locale::Default)]
+    pub locale: Locale,
+
     /// Emit machine-readable JSON audit report to stdout.
     #[arg(long)]
     pub json: bool,
@@ -124,6 +128,7 @@ fn run_pages_audit(args: PagesAuditArgs) -> Result<()> {
     let chunks = read_chunks(Some(args.input.as_path()))?;
     let options = PageAuditOptions {
         max_consecutive: args.max_consecutive,
+        locale: args.locale,
     };
     let report = audit_chunk_pages(&chunks, &options)?;
 

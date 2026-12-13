@@ -161,6 +161,7 @@ pub(crate) fn plan_element_policies(raw_md: &str, config: &TransformConfig) -> P
     let mut active_code_block_start: Option<usize> = None;
     let mut in_html_block = false;
     let mut active_html_ranges: Vec<Range<usize>> = Vec::new();
+    let mut suppressed_inline_html: Option<(&'static str, usize)> = None;
 
     let parser = Parser::new_ext(raw_md, markdown_options());
     let refdef_spans: Vec<Range<usize>> = if config.links != ElementPolicy::Keep {
@@ -186,6 +187,35 @@ pub(crate) fn plan_element_policies(raw_md: &str, config: &TransformConfig) -> P
                 }
             }
             _ => {}
+        }
+
+        if let Some((hidden_tag, hidden_start)) = suppressed_inline_html {
+            match &event {
+                Event::InlineHtml(html) | Event::Html(html)
+                    if is_closing_hidden_html_tag(html, hidden_tag) =>
+                {
+                    replacements.push(SpanReplacement {
+                        span: hidden_start..range.end,
+                        replacement: String::new(),
+                    });
+                    suppressed_inline_html = None;
+                }
+                Event::End(
+                    TagEnd::Paragraph
+                    | TagEnd::Heading(_)
+                    | TagEnd::TableCell
+                    | TagEnd::Item
+                    | TagEnd::BlockQuote(_),
+                ) => {
+                    replacements.push(SpanReplacement {
+                        span: hidden_start..range.end,
+                        replacement: String::new(),
+                    });
+                    suppressed_inline_html = None;
+                }
+                _ => {}
+            }
+            continue;
         }
 
         if let Some(ref mut mode) = active {
@@ -457,7 +487,13 @@ pub(crate) fn plan_element_policies(raw_md: &str, config: &TransformConfig) -> P
                     push_html_replacements(raw_md, range, config.html, &mut replacements);
                 }
             }
-            Event::InlineHtml(_) => {
+            Event::InlineHtml(html) => {
+                if config.html == ElementPolicy::Flatten {
+                    if let Some(hidden_tag) = raw_hidden_html_tag(&html) {
+                        suppressed_inline_html = Some((hidden_tag, range.start));
+                        continue;
+                    }
+                }
                 push_html_replacements(raw_md, range, config.html, &mut replacements);
             }
             Event::Text(_) if config.html == ElementPolicy::Flatten => {
@@ -478,6 +514,14 @@ pub(crate) fn plan_element_policies(raw_md: &str, config: &TransformConfig) -> P
             }
             _ => {}
         }
+    }
+
+    // Flush any unclosed inline hidden HTML element (e.g. unclosed inline <script>/<noscript>).
+    if let Some((_, hidden_start)) = suppressed_inline_html {
+        replacements.push(SpanReplacement {
+            span: hidden_start..raw_md.len(),
+            replacement: String::new(),
+        });
     }
 
     // Flush any unclosed HTML block ranges defensively.
@@ -658,6 +702,12 @@ fn flatten_html(raw_html: &str) -> String {
                     &mut skip_leading_hspace,
                 );
                 let tag_slice = &raw_html[cursor..tag_end];
+                if let Some(hidden_tag) = raw_hidden_html_tag(tag_slice) {
+                    cursor = find_closing_html_tag_end(raw_html, tag_end, hidden_tag)
+                        .unwrap_or(bytes.len());
+                    text_start = cursor;
+                    continue;
+                }
                 match classify_html_tag(tag_slice) {
                     HtmlTagSep::BlockBreak => {
                         push_block_break(&mut out);
@@ -711,6 +761,72 @@ fn find_html_tag_end(input: &str, start: usize) -> Option<usize> {
             quote = Some(b);
         } else if b == b'>' {
             return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Returns the canonical lowercase tag name if `tag` is an opening (non-self-closing) `<script>`,
+/// `<style>`, or `<noscript>` tag whose inner content must be stripped under HTML flattening.
+fn raw_hidden_html_tag(tag: &str) -> Option<&'static str> {
+    let inner = tag.trim().strip_prefix('<')?.strip_suffix('>')?.trim();
+    if inner.starts_with('/') || inner.ends_with('/') {
+        return None;
+    }
+    let name_len = inner
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric())
+        .count();
+    let name = &inner[..name_len];
+    let boundary_ok = inner.len() == name_len || inner.as_bytes()[name_len].is_ascii_whitespace();
+    if !boundary_ok {
+        return None;
+    }
+    if name.eq_ignore_ascii_case("script") {
+        Some("script")
+    } else if name.eq_ignore_ascii_case("style") {
+        Some("style")
+    } else if name.eq_ignore_ascii_case("noscript") {
+        Some("noscript")
+    } else {
+        None
+    }
+}
+
+/// Returns `true` if `tag` is a closing `</expected>` tag (case-insensitive, allowing trailing space).
+fn is_closing_hidden_html_tag(tag: &str, expected: &str) -> bool {
+    let Some(inner) = tag
+        .trim()
+        .strip_prefix("</")
+        .and_then(|s| s.strip_suffix('>'))
+    else {
+        return false;
+    };
+    inner.trim_end().eq_ignore_ascii_case(expected)
+}
+
+/// Finds the byte offset immediately after the matching closing `</tag_name>` tag starting from `from`.
+fn find_closing_html_tag_end(input: &str, from: usize, tag_name: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let target = tag_name.as_bytes();
+    let name_len = target.len();
+    let mut i = from;
+
+    while i + 2 + name_len < bytes.len() {
+        if bytes[i] == b'<'
+            && bytes[i + 1] == b'/'
+            && bytes[i + 2..i + 2 + name_len].eq_ignore_ascii_case(target)
+        {
+            let mut j = i + 2 + name_len;
+            if j < bytes.len() && (bytes[j] == b'>' || bytes[j].is_ascii_whitespace()) {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'>' {
+                    return Some(j + 1);
+                }
+            }
         }
         i += 1;
     }

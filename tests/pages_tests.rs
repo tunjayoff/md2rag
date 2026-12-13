@@ -613,7 +613,14 @@ fn audit_isolates_multiple_sources_without_false_regressions() {
 #[test]
 fn audit_fails_closed_when_max_consecutive_is_zero() {
     let chunks = vec![make_chunk("doc.md", &["H1"], Some(1), "x")];
-    let err = audit_chunk_pages(&chunks, &PageAuditOptions { max_consecutive: 0 }).unwrap_err();
+    let err = audit_chunk_pages(
+        &chunks,
+        &PageAuditOptions {
+            max_consecutive: 0,
+            ..PageAuditOptions::default()
+        },
+    )
+    .unwrap_err();
     assert!(matches!(err, Md2RagError::Validation(_)));
 }
 
