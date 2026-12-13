@@ -1,54 +1,16 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-build/
-develop-eggs/
-dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
-*.egg-info/
-.installed.cfg
-*.egg
+# Rust build artifacts (Cargo.lock is intentionally committed for the binary crate)
+/target
 
-# Virtual environments
-.venv/
-env/
-ENV/
-
-# ENV Variables
+# Environment & secrets
 .env
-qdrant_config.yaml
+.env.*
 
-#FILES
-cilt1/
-cilt2/
-fetvalar/
+# Generated outputs & temporary files
 output/
+*.tmp
 
-# IDE
+# Editor & OS files
 .vscode/
-.idx/
-.github/
 .idea/
-
-# Output
-output/
-sections/
-temp_pipeline/
-*_embeddings.json
-temp_*.json
-
-# OS
 .DS_Store
 Thumbs.db
-

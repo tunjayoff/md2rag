@@ -1,304 +1,95 @@
 # md2rag
 
-<div align="center">
-
-**Markdown to RAG-ready data**  
-*Complete pipeline: Split → Normalize → Embed → Vector DB*
+General-purpose Markdown to embedding-ready RAG chunker — written in Rust as a reusable library and fast CLI tool.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
 
-</div>
-
----
-
-## Nedir?
-
-**md2rag**, Markdown dökümanlarınızı RAG (Retrieval Augmented Generation) sistemleri için hazır hale getiren modern bir CLI aracıdır. Tek bir komutla markdown'ınızı bölebilir, temizleyebilir, embedding'ler oluşturabilir ve doğrudan Qdrant vector database'e yükleyebilirsiniz.
+> The legacy Python v1 codebase is archived under the `v1-python` git tag.
 
 ---
 
-## Hızlı Başlangıç
+## Features (v2 Core)
 
-### Kurulum
+- **Accurate CommonMark + GFM Parsing (`pulldown-cmark`):** Never mistakes `#` comments inside fenced or indented code blocks for headings.
+- **Strict Heading Stack Hierarchy:** Properly resets deeper heading levels when a higher-level heading appears; supports configurable `--depth 1..6` and custom header key mapping (`--rename-headers` or `[metadata.header_map]`).
+- **YAML Frontmatter & Inline Page Markers:** Extracts YAML frontmatter into chunk metadata and propagates `<!-- page: N -->` markers across sections and sub-chunks.
+- **Token- and Character-Bounded Sub-Chunking:** Accurate BPE token counting via `tiktoken-rs` (`cl100k_base` / `o200k_base`) or Unicode scalar counting, with overlap and logical boundary splitting (paragraphs -> lines -> sentences -> words -> UTF-8 char boundaries) while keeping fenced code blocks intact when possible.
+- **Configurable Element Policies:** Independently `keep`, `flatten`, or `strip` code blocks, tables, links, and images.
+- **Optional Locale-Aware Normalization & Context Templates:** Preserves clean original casing by default; supports opt-in normalization (including Turkish locale rules `İ/I -> i/ı` and accent folding) and `{title}` / `{heading_path}` / `{source}` / `{page}` / `{text}` templates.
+- **Deterministic IDs & Change Hashes:** Stable UUIDv5 chunk IDs derived from `(source, heading_path, chunk_index)` plus BLAKE3 `content_hash` for idempotent vector DB upserts and incremental re-embedding.
+- **Unix-Friendly CLI:** Supports single files, recursive directories, glob patterns, and `stdin`/`stdout` pipes (`-`), outputting clean JSONL or JSON to `stdout` and diagnostics to `stderr`.
+
+---
+
+## Installation
+
+Requires Rust 1.80+.
 
 ```bash
-# Projeyi klonlayın
-git clone https://github.com/tunjayoff/md2rag.git
-cd md2rag
-
-# Bağımlılıkları yükleyin
-pip install -e .
-```
-
-### Kullanım
-
-```bash
-# Markdown'dan JSON'a
-md2rag pipeline cilt1/DİB_İlmihal_Cilt1.md --depth 4 --rename-headers --format jsonl
-
-# Embedding oluştur
-md2rag embed output/DİB_İlmihal_Cilt1_depth4_normalized_renamed.jsonl
-
-# Qdrant'a yükle
-md2rag qdrant-upload output/*_embeddings.json --collection my_kb
+cargo build --release
+# Binary is at ./target/release/md2rag
 ```
 
 ---
 
-## Mimari
+## Quick Start
 
-```
-md2rag/
-├── cli.py              # Ana CLI giriş noktası
-├── __main__.py         # Paket çalıştırılabilirliği
-├── config/             # Konfigürasyon yönetimi
-├── core/               # Temel işlevler
-│   ├── text_processor.py     # Text normalizasyon
-│   └── markdown_processor.py # Markdown parsing
-├── services/           # Harici servisler
-│   ├── embedding_service.py  # DeepInfra entegrasyonu
-│   └── qdrant_service.py     # Qdrant entegrasyonu
-├── commands/           # CLI komutları
-│   ├── normalize.py
-│   ├── split.py
-│   ├── update_pages.py
-│   ├── pipeline.py
-│   ├── embed.py
-│   ├── qdrant_upload.py
-│   └── audit_pages.py
-└── utils/              # Yardımcı fonksiyonlar
-```
-
-### Tasarım İlkeleri
-
-- **Single Responsibility** - Her modül tek sorumluluk
-- **Error Handling** - Kapsamlı hata yönetimi
-- **Logging** - Detaylı loglama
-- **Configuration** - Merkezi konfigürasyon
-
----
-
-## 📂 Output Klasör Yapısı
-
-```
-output/
-├── split/           # Bölünmüş markdown dosyaları
-│   ├── DİB_Fetvalar_depth2_raw_renamed.json
-│   ├── DİB_İlmihal_Cilt1_depth4_raw_renamed.json
-│   └── DİB_İlmihal_Cilt2_depth4_raw_renamed.json
-├── updated/         # Sayfa numaraları güncellenmiş dosyalar
-│   ├── DİB_Fetvalar_depth2_raw_renamed_updated_pages.json
-│   ├── DİB_İlmihal_Cilt1_depth4_raw_renamed_updated_pages.json
-│   └── DİB_İlmihal_Cilt2_depth4_raw_renamed_updated_pages.json
-└── embeddings/      # Embedding'ler eklenmiş dosyalar
-    ├── DİB_Fetvalar_depth2_raw_renamed_updated_pages_embeddings.json
-    ├── DİB_İlmihal_Cilt1_depth4_raw_renamed_updated_pages_embeddings.json
-    └── DİB_İlmihal_Cilt2_depth4_raw_renamed_updated_pages_embeddings.json
-```
-
----
-
-### `pipeline` - Tam İşlem Hattı
+### 1. Initialize Configuration
 
 ```bash
-md2rag pipeline <markdown_file> [options]
+md2rag init
 ```
 
-**Örnekler:**
-```bash
-# Temel kullanım
-md2rag pipeline document.md
+Generates a commented `md2rag.toml` in the current directory. Configuration precedence is:
+**CLI flags > `MD2RAG_*` environment variables > `md2rag.toml` (or `--config <PATH>`) > defaults**.
 
-# Tam özelliklerle
-md2rag pipeline document.md \
+### 2. Inspect Markdown Inputs
+
+```bash
+md2rag inspect docs/
+md2rag inspect book.md --depth 3 --max-size 512 --overlap 50 --json
+```
+
+### 3. Chunk Markdown to JSONL or JSON
+
+```bash
+# Single file to stdout (JSONL)
+md2rag chunk document.md
+
+# Directory to pretty JSON file with token limit & overlap
+md2rag chunk docs/ \
   --depth 4 \
-  --normalize \
+  --max-size 512 \
+  --overlap 64 \
+  --size-unit tokens \
   --rename-headers \
-  --format jsonl \
-  --book-title "My Book"
-```
+  --format json \
+  --pretty \
+  -o chunks.json
 
-### `update-pages` - Sayfa Numaralarını Güncelleme
-
-```bash
-md2rag update-pages <json_file> [options]
-```
-
-**Örnekler:**
-```bash
-# Temel (TOC otomatik bulunur)
-md2rag update-pages data.json
-
-# Özel TOC dosyası
-md2rag update-pages data.json --toc toc.json
-
-# Özel çıktı
-md2rag update-pages data.json --output updated_data.json
-```
-
-### `embed` - Embedding Oluşturma
-
-```bash
-md2rag embed <json_file> [options]
-```
-
-**Örnekler:**
-```bash
-# Temel
-md2rag embed data.json
-
-# Özel model ve batch
-md2rag embed data.json \
-  --model Qwen/Qwen3-Embedding-8B \
-  --batch-size 50 \
-  --keep-original
-```
-
-### `qdrant-upload` - Vector DB Yükleme
-
-```bash
-md2rag qdrant-upload <embeddings_file> --collection <name> [options]
-```
-
-**Örnekler:**
-```bash
-# Temel
-md2rag qdrant-upload embeddings.json --collection my_kb
-
-# Tüm seçeneklerle
-md2rag qdrant-upload embeddings.json \
-  --collection knowledge_base \
-  --distance Cosine \
-  --batch-size 100 \
-  --use-original
-```
-
-### `normalize` - Metin Normalizasyonu
-
-```bash
-md2rag normalize <json_file> [options]
-```
-
-**Örnekler:**
-```bash
-# Temel normalizasyon
-md2rag normalize data.json
-
-# Özel ayarlar
-md2rag normalize data.json \
-  --lowercase \
-  --remove-accents \
-  --remove-markdown
-```
-
-### `interactive` - İnteraktif Mod
-
-```bash
-md2rag interactive
-```
-
-İnteraktif menü ile tüm işlemleri adım adım gerçekleştirin. Otomatik config algılama ve Qdrant HNSW ayarları desteği ile.
-
-**Özellikler:**
-- Otomatik `qdrant_config.yaml` algılama
-- HNSW konfigürasyonu desteği
-- Batch işleme ayarları
-- Tüm pipeline adımlarını tek yerden yönetme
-
-### `audit-pages` - Sayfa Anomali Denetimi
-
-```bash
-md2rag audit-pages [input_path] [options]
-```
-
-JSON dosyalarındaki sayfa numaralandırma anomalilerini denetler.
-
-**Örnekler:**
-```bash
-# Varsayılan `output/updated` klasörünü denetle
-md2rag audit-pages
-
-# Belirli bir dosyayı denetle
-md2rag audit-pages output/updated/my_data.json
-
-# Ayrıntılı çıktı ile denetle
-md2rag audit-pages --verbose
-```
-**Anomaliler:**
-- **Eksik Sayfa Numarası:** `page_number` alanı olmayan kayıtlar.
-- **Sayfa Numarası Gerilemesi:** Önceki kayıttan daha düşük sayfa numarasına sahip kayıtlar.
-- **Bölüm Duraklaması:** Yeni bir bölümün önceki bölümle aynı sayfada başlaması.
-- **Hayalet Tekrarlar:** Farklı bölümlerde aynı sayfada görünen başlıklar.
-- **Aşırı Tekrar:** Aynı sayfa numarasının art arda 3'ten fazla tekrar etmesi.
-
-
----
-
-## Konfigürasyon
-
-### config.yaml
-
-```yaml
-output:
-  format: jsonl
-  indent: 2
-
-metadata:
-  book_title: "DİB İlmihal"
-  fields:
-    BookTitle: {source: book_title, required: true}
-    Topic: {source: h1, strip_markdown: true}
-    SubTopic: {source: h2, strip_markdown: true}
-
-processing:
-  normalize:
-    lowercase: true
-    remove_accents: true
-    remove_markdown: true
-  split:
-    default_depth: 6
-    filter_empty: true
-```
-
-### .env
-
-```bash
-DEEPINFRA_API_KEY=your_key
-QDRANT_URL=https://cluster.qdrant.io
-QDRANT_API_KEY=your_key
-```
-
-### qdrant_config.yaml
-
-```yaml
-qdrant:
-  url: https://your-cluster.qdrant.io:6333
-  api_key: your_api_key
-  collection:
-    name: my_collection
-    vector_size: 4096
-    distance: Cosine
-    on_disk: false
-  hnsw_config:
-    m: 32
-    ef_construct: 400
-    full_scan_threshold: 20000
-    max_indexing_threads: 0
-    on_disk: false
+# Pipe from stdin to stdout
+cat notes.md | md2rag chunk - --links flatten --images strip
 ```
 
 ---
 
-## Lisans
+## Roadmap
 
-MIT License
+- **Phase 1 (Implemented):** Core library, `md2rag.toml` config, `init`, `inspect`, `chunk`, JSON/JSONL file & stdio sinks.
+- **Phase 2 (Planned):** `pages` module for TOC matching and page-number anomaly auditing.
+- **Phase 3 (Planned):** OpenAI-compatible `embed` client and vector sinks (Qdrant, SQLite, pgvector).
+- **Phase 4 (Planned):** Optional lightweight web inspection UI.
 
 ---
 
-<div align="center">
+## Development
 
-Made with ❤️ by [Tuncay EŞSİZ](https://github.com/tunjayoff)  
-📧 tuncayessiz9@gmail.com
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
 
-</div>
+## License
+
+MIT
