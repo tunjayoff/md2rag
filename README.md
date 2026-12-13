@@ -1,134 +1,161 @@
 # md2rag
 
-General-purpose Markdown to embedding-ready RAG chunker — written in Rust as a reusable library and fast CLI tool.
+Rust library and CLI for turning Markdown documents into structured, embedding-ready RAG chunks, generating embeddings against any OpenAI-compatible endpoint, and loading vectors into Qdrant or SQLite.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+The earlier Python implementation is archived under the `v1-python` git tag.
 
-> The legacy Python v1 codebase is archived under the `v1-python` git tag.
+## Why
 
----
+Naive fixed-window text splitters break Markdown mid-code-block, lose section hierarchy, leak reference link definitions and HTML chrome into vectors, and re-embed unchanged documents on every run.
 
-## Features (v2 Core)
+`md2rag` parses CommonMark and GFM with `pulldown-cmark`, splits along the heading tree with optional token or character bounds, lets you control how code blocks, tables, links, images, and raw HTML are handled, assigns deterministic UUIDv5 chunk IDs and BLAKE3 content hashes, and writes clean JSONL/JSON to stdout or loads directly into a vector store.
 
-- **Accurate CommonMark + GFM Parsing (`pulldown-cmark`):** Never mistakes `#` comments inside fenced or indented code blocks for headings.
-- **Strict Heading Stack Hierarchy:** Properly resets deeper heading levels when a higher-level heading appears; supports configurable `--depth 1..6` and custom header key mapping (`--rename-headers` or `[metadata.header_map]`).
-- **YAML Frontmatter & Inline Page Markers:** Extracts YAML frontmatter into chunk metadata and propagates `<!-- page: N -->` markers across sections and sub-chunks.
-- **Token- and Character-Bounded Sub-Chunking:** Accurate BPE token counting via `tiktoken-rs` (`cl100k_base` / `o200k_base`) or Unicode scalar counting, with overlap and logical boundary splitting (paragraphs -> lines -> sentences -> words -> UTF-8 char boundaries) while keeping fenced code blocks intact when possible.
-- **Configurable Element Policies:** Independently `keep`, `flatten`, or `strip` code blocks, tables, links, images, and raw HTML (`--html`).
-- **Optional Locale-Aware Normalization & Context Templates:** Preserves clean original casing by default; supports opt-in normalization (including Turkish locale rules `İ/I -> i/ı` and accent folding) and `{title}` / `{heading_path}` / `{source}` / `{page}` / `{text}` templates.
-- **Deterministic IDs & Change Hashes:** Stable UUIDv5 chunk IDs derived from `(source, heading_path, chunk_index)` plus BLAKE3 `content_hash` for idempotent vector DB upserts and incremental re-embedding.
-- **Optional Page Matching & Auditing (`pages`):** Enrich chunks with real book page numbers from external TOC JSON files (preserving duplicate keys) and audit for missing pages, regressions, chapter stalls, ghost duplicates, and excessive repetition.
-- **OpenAI-Compatible Async Embeddings:** Batched embedding client supporting OpenAI and local servers (Ollama, vLLM) with optional API keys, transient retry/backoff, fail-closed vector validation, and incremental `content_hash` caching.
-- **Built-in Vector Sinks (Qdrant & SQLite):** Pluggable `VectorSink` trait with production REST upserts to Qdrant (collection creation + HNSW tuning) and zero-server local storage in SQLite (WAL mode + IEEE 754 `f32` blobs).
-- **Unix-Friendly CLI:** Supports single files, recursive directories, glob patterns, and `stdin`/`stdout` pipes (`-`), outputting clean JSONL or JSON to `stdout` and diagnostics to `stderr`.
-
----
-
-## Installation
+## Install
 
 Requires Rust 1.80+.
 
 ```bash
+git clone https://github.com/tunjayoff/md2rag.git
+cd md2rag
+cargo install --path .
+```
+
+Or build without installing:
+
+```bash
 cargo build --release
-# Binary is at ./target/release/md2rag
+# ./target/release/md2rag
 ```
 
----
+## Quick start
 
-## Quick Start
-
-### 1. Initialize Configuration
+Inspect a directory before chunking:
 
 ```bash
-md2rag init
+md2rag inspect docs/ --depth 4 --max-size 512 --overlap 64
 ```
 
-Generates a commented `md2rag.toml` in the current directory. Configuration precedence is:
-**CLI flags > `MD2RAG_*` environment variables > `md2rag.toml` (or `--config <PATH>`) > defaults**.
-
-### 2. Inspect Markdown Inputs
+Split Markdown into token-bounded JSONL chunks:
 
 ```bash
-md2rag inspect docs/
-md2rag inspect book.md --depth 3 --max-size 512 --overlap 50 --json
-```
-
-### 3. Chunk Markdown to JSONL or JSON
-
-```bash
-# Single file to stdout (JSONL)
-md2rag chunk document.md
-
-# Directory to pretty JSON file with token limit & overlap
 md2rag chunk docs/ \
   --depth 4 \
   --max-size 512 \
   --overlap 64 \
-  --size-unit tokens \
-  --rename-headers \
-  --format json \
-  --pretty \
-  -o chunks.json
-
-# Pipe from stdin to stdout
-cat notes.md | md2rag chunk - --links flatten --images strip --html flatten
+  --links flatten \
+  --images strip \
+  --html flatten \
+  -o chunks.jsonl
 ```
 
-### 4. Optional: Enrich & Audit Page Numbers (`pages`)
+Every stage accepts files, directories, globs, or `-` for stdin and writes machine output to stdout (summaries and errors go to stderr), so stages compose over Unix pipes:
 
 ```bash
-# Match chunk headings against a TOC JSON file
-md2rag pages update chunks.jsonl --toc book_toc.json --locale tr -o chunks_with_pages.jsonl
-
-# Audit page numbering anomalies (use --strict for non-zero exit on issues)
-md2rag pages audit chunks_with_pages.jsonl --strict
+cat book.md \
+  | md2rag chunk - --depth 4 --max-size 512 --overlap 64 --rename-headers \
+  | md2rag pages update - --toc book_toc.json --locale tr \
+  | md2rag embed - --base-url http://localhost:11434/v1 --model nomic-embed-text \
+  | md2rag upload - --to sqlite --sqlite-path rag.db
 ```
 
-### 5. Embed Chunks (OpenAI-Compatible + Incremental Cache)
+Or run the entire pipeline in one command driven by `md2rag.toml`:
 
 ```bash
-# Embed chunks using OPENAI_API_KEY (or pass --base-url for Ollama/vLLM without a key)
-md2rag embed chunks.jsonl -o embedded.jsonl
-
-# Incremental re-embedding: reuses unchanged vectors by (id, content_hash, model)
-md2rag embed chunks.jsonl --cache embedded.jsonl -o embedded.jsonl
+md2rag init
+md2rag run docs/ --to sqlite --sqlite-path rag.db --cache embedded.jsonl -o embedded.jsonl
 ```
 
-### 6. Upload Embedded Chunks to Qdrant or SQLite
+## Commands
 
-```bash
-# Upsert to Qdrant (auto-creates collection with HNSW config when missing)
-md2rag upload embedded.jsonl --to qdrant --url http://localhost:6333 --collection docs
+| Command | Purpose |
+| --- | --- |
+| `md2rag init` | Write a commented starter `md2rag.toml` |
+| `md2rag inspect <inputs...>` | Print heading, chunk, and token counts (human table or `--json`) |
+| `md2rag chunk <inputs...>` | Parse, transform, and split Markdown into JSONL or JSON |
+| `md2rag pages update <input> --toc <toc.json>` | Align chunk `page_number` fields against an external TOC |
+| `md2rag pages audit <input>` | Check for missing pages, regressions, chapter stalls, ghost duplicates, and long runs (`--strict` exits non-zero on issues) |
+| `md2rag embed <input>` | Generate embeddings via any OpenAI-compatible `/embeddings` endpoint with `--cache` reuse |
+| `md2rag upload <input> --to <qdrant\|sqlite>` | Upsert embedded chunks idempotently into Qdrant or SQLite |
+| `md2rag run <inputs...>` | Run `chunk -> embed -> upload` from `md2rag.toml` and CLI overrides |
 
-# Upsert to a local zero-server SQLite database
-md2rag upload embedded.jsonl --to sqlite --sqlite-path rag.db
+## Chunk schema
+
+Each record produced by `md2rag chunk` has this shape:
+
+```json
+{
+  "id": "840a617a-fea2-5628-8425-a7372a52d896",
+  "text": "Chapter 1 > Overview\n\n...",
+  "original_text": "## Overview\n\n...",
+  "content_hash": "44504e48fbaa6119b423d9c1bd75438e1926426a479786197b530ae7be0bad59",
+  "token_count": 142,
+  "char_count": 612,
+  "metadata": {
+    "source": "docs/guide.md",
+    "title": "Guide",
+    "headings": {
+      "chapter": "Chapter 1",
+      "section": "Overview"
+    },
+    "heading_path": ["Chapter 1", "Overview"],
+    "page_number": 12,
+    "chunk_index": 0,
+    "chunk_count": 1,
+    "frontmatter": {
+      "author": "Jane Doe"
+    }
+  }
+}
 ```
 
-### 7. End-to-End Pipeline (`run`)
+- `id` is a deterministic UUIDv5 derived from `(source, heading_path, occurrence, chunk_index)`. Re-running the same document produces the same IDs so vector store upserts overwrite in place instead of duplicating.
+- `content_hash` is the BLAKE3 hex digest of `text`. `md2rag embed --cache <prev.jsonl>` reuses vectors whose `(id, content_hash, model)` match and only calls the API for new or edited chunks.
+- `original_text` holds the unmodified Markdown slice (disable with `--no-keep-original`). Pass `--use-original` on `upload`/`run` to store raw Markdown in the sink payload while indexing embeddings computed from `text`.
 
-```bash
-# Markdown -> chunk -> embed (with cache) -> SQLite + JSONL snapshot
-md2rag run docs/ \
-  --to sqlite \
-  --sqlite-path rag.db \
-  --cache embedded.jsonl \
-  -o embedded.jsonl
+## Controlling chunk style and cleaning
+
+- **Heading hierarchy & bounds:** `--depth 1..6`, `--max-size N`, `--overlap N`, `--size-unit tokens|chars`, `--tokenizer cl100k_base|o200k_base`. Splits prefer paragraph, line, sentence, word, and UTF-8 scalar boundaries and keep fenced code blocks intact whenever they fit. Headings inside code blocks, blockquotes, or list items are ignored as section boundaries.
+- **Element policies (`keep`, `flatten`, `strip`):**
+  - `--code-blocks` (default `keep`)
+  - `--tables` (default `keep`)
+  - `--links` (default `flatten` — resolves cross-section reference links and drops `[ref]: url` definitions when not `keep`)
+  - `--images` (default `strip`)
+  - `--html` (default `keep` — `flatten` drops `<script>`, `<style>`, and `<noscript>` bodies, strips tags/comments, and decodes entities)
+- **Context templates:** `--context-template "{title} > {heading_path}\n\n{text}"` supports `{title}`, `{heading_path}`, `{source}`, `{page}`, and `{text}` in a single pass.
+- **Normalization (opt-in):** `--normalize` with `--locale default|tr` (handles Turkish `İ -> i` / `I -> ı` casing and `--strip-accents` circumflex folding while preserving `çğışöü`).
+- **Frontmatter and page markers:** Parses YAML frontmatter closed by `---` or `...` (fails closed on malformed YAML). Propagates inline `<!-- page: N -->` comments across sections and sub-chunks.
+
+## Configuration
+
+Precedence is strictly: **CLI flags > `MD2RAG_*` environment variables > `md2rag.toml` (or `--config <path>`) > defaults**.
+
+Run `md2rag init` to generate a full template. Unknown fields, invalid bounds (`overlap >= max_size`, `depth` outside `1..=6`), malformed YAML, and API/vector dimension mismatches fail closed with non-zero exit codes.
+
+API keys are never stored in `md2rag.toml`; config references environment variable names (`api_key_env = "OPENAI_API_KEY"`, `"QDRANT_API_KEY"`), and a local `.env` file is loaded if present. Local OpenAI-compatible servers such as Ollama or vLLM work without an API key.
+
+## Embeddings and vector sinks
+
+- **Embeddings (`embed`):** Any OpenAI-compatible `/embeddings` API (OpenAI, DeepInfra, OpenRouter, Ollama, vLLM). Retries transient `429`/`5xx` and transport errors with exponential backoff; fails immediately on `400`/`401`/`403` and rejects missing, empty, mismatched-dimension, or non-finite vectors.
+- **Qdrant (`--to qdrant`):** REST API client with automatic collection creation, configurable distance metric (`cosine`, `dot`, `euclid`, `manhattan`), and HNSW tuning (`m`, `ef_construct`, `full_scan_threshold`, `max_indexing_threads`, `on_disk`).
+- **SQLite (`--to sqlite`):** Zero-server local database (WAL mode, indexed `chunks` table, single-transaction `INSERT OR REPLACE`, little-endian IEEE 754 `f32` embedding blobs).
+- Additional targets can implement the `md2rag::VectorSink` trait.
+
+## Using as a Rust library
+
+```rust
+use md2rag::{chunk_markdown, Config};
+
+fn main() -> md2rag::Result<()> {
+    let mut config = Config::default();
+    config.chunk.depth = 3;
+    config.chunk.max_size = Some(512);
+    config.chunk.overlap = 64;
+
+    let chunks = chunk_markdown("# Intro\n\nHello world.\n", "intro.md", &config)?;
+    println!("produced {} chunk(s)", chunks.len());
+    Ok(())
+}
 ```
-
-### Configuration Sections (`[embed]` & `[sink]`)
-
-`md2rag init` generates commented `[embed]`, `[sink]`, `[sink.qdrant]`, `[sink.qdrant.hnsw]`, and `[sink.sqlite]` sections. API keys are referenced strictly by environment variable name (`api_key_env = "OPENAI_API_KEY"` / `"QDRANT_API_KEY"`) — never stored as raw secrets in `md2rag.toml`. A local `.env` file is loaded automatically when present.
-
----
-
-## Roadmap
-
-- **Phase 1 (Implemented):** Core library, `md2rag.toml` config, `init`, `inspect`, `chunk`, JSON/JSONL file & stdio sinks.
-- **Phase 2 (Implemented):** `pages` module for TOC matching (`pages update`) and page-number anomaly auditing (`pages audit`).
-- **Phase 3 (Implemented):** OpenAI-compatible `embed` client with incremental caching, `QdrantSink`, `SqliteSink`, and `embed` / `upload` / `run` CLI pipeline.
-- **Phase 4 (Planned):** Optional lightweight web inspection UI.
-
----
 
 ## Development
 
