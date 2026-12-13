@@ -30,6 +30,14 @@ pub enum Md2RagError {
     /// Explicitly requested input file, directory, or glob matched nothing.
     #[error("input not found: {0}")]
     InputNotFound(String),
+
+    /// Embedding provider request, response, or validation failure.
+    #[error("embedding error: {0}")]
+    Embedding(String),
+
+    /// Vector sink storage or remote upsert failure.
+    #[error("sink error: {0}")]
+    Sink(String),
 }
 
 impl Md2RagError {

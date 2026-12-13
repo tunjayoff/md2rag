@@ -18,6 +18,48 @@ pub const DEFAULT_DEPTH: u8 = 6;
 /// Default heading path separator for template expansion.
 pub const DEFAULT_HEADING_SEPARATOR: &str = " > ";
 
+/// Default OpenAI-compatible embedding API base URL.
+pub const DEFAULT_EMBED_BASE_URL: &str = "https://api.openai.com/v1";
+
+/// Default embedding model identifier.
+pub const DEFAULT_EMBED_MODEL: &str = "text-embedding-3-small";
+
+/// Default environment variable holding the embedding API key.
+pub const DEFAULT_EMBED_API_KEY_ENV: &str = "OPENAI_API_KEY";
+
+/// Default number of chunks sent per embedding request.
+pub const DEFAULT_EMBED_BATCH_SIZE: usize = 64;
+
+/// Default retry count for transient embedding request failures.
+pub const DEFAULT_EMBED_MAX_RETRIES: usize = 3;
+
+/// Default HTTP timeout (in seconds) for embedding and sink requests.
+pub const DEFAULT_HTTP_TIMEOUT_SECS: u64 = 60;
+
+/// Default Qdrant HTTP base URL.
+pub const DEFAULT_QDRANT_URL: &str = "http://localhost:6333";
+
+/// Default environment variable holding the Qdrant API key.
+pub const DEFAULT_QDRANT_API_KEY_ENV: &str = "QDRANT_API_KEY";
+
+/// Default Qdrant collection name.
+pub const DEFAULT_QDRANT_COLLECTION: &str = "md2rag";
+
+/// Default number of points sent per Qdrant upsert batch.
+pub const DEFAULT_QDRANT_BATCH_SIZE: usize = 100;
+
+/// Default Qdrant HNSW `m` parameter.
+pub const DEFAULT_HNSW_M: usize = 16;
+
+/// Default Qdrant HNSW `ef_construct` parameter.
+pub const DEFAULT_HNSW_EF_CONSTRUCT: usize = 200;
+
+/// Default Qdrant HNSW `full_scan_threshold` parameter.
+pub const DEFAULT_HNSW_FULL_SCAN_THRESHOLD: usize = 20_000;
+
+/// Default SQLite vector store file path.
+pub const DEFAULT_SQLITE_PATH: &str = "md2rag.db";
+
 /// Valid heading level keys accepted by `metadata.header_map`.
 pub const VALID_HEADING_KEYS: [&str; 6] = ["h1", "h2", "h3", "h4", "h5", "h6"];
 
@@ -198,6 +240,87 @@ impl FromStr for OutputFormat {
     }
 }
 
+/// Supported vector database sink targets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum SinkTarget {
+    Qdrant,
+    Sqlite,
+}
+
+impl fmt::Display for SinkTarget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Qdrant => f.write_str("qdrant"),
+            Self::Sqlite => f.write_str("sqlite"),
+        }
+    }
+}
+
+impl FromStr for SinkTarget {
+    type Err = Md2RagError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "qdrant" => Ok(Self::Qdrant),
+            "sqlite" => Ok(Self::Sqlite),
+            other => Err(Md2RagError::Config(format!(
+                "invalid sink target '{other}' (expected 'qdrant' or 'sqlite')"
+            ))),
+        }
+    }
+}
+
+/// Vector similarity distance metric for Qdrant collections.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum DistanceMetric {
+    #[default]
+    Cosine,
+    Dot,
+    Euclid,
+    Manhattan,
+}
+
+impl DistanceMetric {
+    /// Returns the exact PascalCase metric name expected by Qdrant's REST API.
+    pub const fn qdrant_name(self) -> &'static str {
+        match self {
+            Self::Cosine => "Cosine",
+            Self::Dot => "Dot",
+            Self::Euclid => "Euclid",
+            Self::Manhattan => "Manhattan",
+        }
+    }
+}
+
+impl fmt::Display for DistanceMetric {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cosine => f.write_str("cosine"),
+            Self::Dot => f.write_str("dot"),
+            Self::Euclid => f.write_str("euclid"),
+            Self::Manhattan => f.write_str("manhattan"),
+        }
+    }
+}
+
+impl FromStr for DistanceMetric {
+    type Err = Md2RagError;
+
+    fn from_str(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "cosine" => Ok(Self::Cosine),
+            "dot" => Ok(Self::Dot),
+            "euclid" => Ok(Self::Euclid),
+            "manhattan" => Ok(Self::Manhattan),
+            other => Err(Md2RagError::Config(format!(
+                "invalid distance metric '{other}' (expected 'cosine', 'dot', 'euclid', or 'manhattan')"
+            ))),
+        }
+    }
+}
+
 /// Root configuration for `md2rag`, backed by `md2rag.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -206,6 +329,8 @@ pub struct Config {
     pub metadata: MetadataConfig,
     pub transform: TransformConfig,
     pub output: OutputConfig,
+    pub embed: EmbedConfig,
+    pub sink: SinkConfig,
 }
 
 /// Heading hierarchy and size-bounded chunking settings.
@@ -364,6 +489,150 @@ pub struct OutputConfig {
     pub pretty: bool,
 }
 
+/// OpenAI-compatible embedding client configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EmbedConfig {
+    /// Base URL for the OpenAI-compatible API (e.g. `https://api.openai.com/v1`).
+    pub base_url: String,
+    /// Embedding model identifier.
+    pub model: String,
+    /// Environment variable name holding the optional Bearer API key (never a raw secret).
+    pub api_key_env: String,
+    /// Maximum number of chunks sent per embedding request.
+    pub batch_size: usize,
+    /// Maximum number of retry attempts on transient errors (429/5xx/transport).
+    pub max_retries: usize,
+    /// Request timeout in seconds.
+    pub timeout_secs: u64,
+    /// Optional target embedding dimensionality (sent as `dimensions` when set).
+    pub dimensions: Option<usize>,
+}
+
+impl Default for EmbedConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_EMBED_BASE_URL.to_string(),
+            model: DEFAULT_EMBED_MODEL.to_string(),
+            api_key_env: DEFAULT_EMBED_API_KEY_ENV.to_string(),
+            batch_size: DEFAULT_EMBED_BATCH_SIZE,
+            max_retries: DEFAULT_EMBED_MAX_RETRIES,
+            timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
+            dimensions: None,
+        }
+    }
+}
+
+/// Vector sink destination and payload configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SinkConfig {
+    /// Default vector sink target for `md2rag run`.
+    pub target: Option<SinkTarget>,
+    /// When true, prefer `original_text` (if present) over transformed `text` in sink payloads.
+    pub use_original_text: bool,
+    /// Qdrant REST sink settings.
+    pub qdrant: QdrantConfig,
+    /// Local SQLite sink settings.
+    pub sqlite: SqliteConfig,
+}
+
+/// Qdrant REST vector sink configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct QdrantConfig {
+    /// Qdrant HTTP endpoint URL.
+    pub url: String,
+    /// Environment variable name holding the optional Qdrant API key (never a raw secret).
+    pub api_key_env: String,
+    /// Target Qdrant collection name.
+    pub collection: String,
+    /// Similarity distance metric used when creating the collection.
+    pub distance: DistanceMetric,
+    /// Whether to create the collection automatically when missing (`404`).
+    pub create_collection: bool,
+    /// Maximum number of points sent per Qdrant upsert batch.
+    pub batch_size: usize,
+    /// Request timeout in seconds.
+    pub timeout_secs: u64,
+    /// HNSW index parameters used when creating a new collection.
+    pub hnsw: HnswConfig,
+}
+
+impl Default for QdrantConfig {
+    fn default() -> Self {
+        Self {
+            url: DEFAULT_QDRANT_URL.to_string(),
+            api_key_env: DEFAULT_QDRANT_API_KEY_ENV.to_string(),
+            collection: DEFAULT_QDRANT_COLLECTION.to_string(),
+            distance: DistanceMetric::Cosine,
+            create_collection: true,
+            batch_size: DEFAULT_QDRANT_BATCH_SIZE,
+            timeout_secs: DEFAULT_HTTP_TIMEOUT_SECS,
+            hnsw: HnswConfig::default(),
+        }
+    }
+}
+
+/// Qdrant HNSW index tuning parameters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HnswConfig {
+    pub m: usize,
+    pub ef_construct: usize,
+    pub full_scan_threshold: usize,
+    pub max_indexing_threads: usize,
+    pub on_disk: bool,
+}
+
+impl Default for HnswConfig {
+    fn default() -> Self {
+        Self {
+            m: DEFAULT_HNSW_M,
+            ef_construct: DEFAULT_HNSW_EF_CONSTRUCT,
+            full_scan_threshold: DEFAULT_HNSW_FULL_SCAN_THRESHOLD,
+            max_indexing_threads: 0,
+            on_disk: false,
+        }
+    }
+}
+
+/// Local SQLite vector sink configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SqliteConfig {
+    /// Path to the SQLite database file.
+    pub path: String,
+}
+
+impl Default for SqliteConfig {
+    fn default() -> Self {
+        Self {
+            path: DEFAULT_SQLITE_PATH.to_string(),
+        }
+    }
+}
+
+/// Resolves an optional API key from an explicit CLI override or an environment variable name.
+///
+/// Blank/whitespace-only values are treated as unset (`None`).
+pub fn resolve_env_secret(cli_override: Option<&str>, env_var: &str) -> Option<String> {
+    if let Some(key) = cli_override {
+        let trimmed = key.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let env_name = env_var.trim();
+    if env_name.is_empty() {
+        return None;
+    }
+    std::env::var(env_name)
+        .ok()
+        .map(|val| val.trim().to_string())
+        .filter(|val| !val.is_empty())
+}
+
 /// Sparse overrides typically supplied by CLI flags.
 #[derive(Debug, Clone, Default)]
 pub struct ConfigOverrides {
@@ -394,6 +663,21 @@ pub struct ConfigOverrides {
     pub clean_whitespace: Option<bool>,
     pub format: Option<OutputFormat>,
     pub pretty: Option<bool>,
+    pub embed_base_url: Option<String>,
+    pub embed_model: Option<String>,
+    pub embed_batch_size: Option<usize>,
+    pub embed_max_retries: Option<usize>,
+    pub embed_timeout_secs: Option<u64>,
+    pub embed_dimensions: Option<usize>,
+    pub sink_target: Option<SinkTarget>,
+    pub sink_use_original_text: Option<bool>,
+    pub qdrant_url: Option<String>,
+    pub qdrant_collection: Option<String>,
+    pub qdrant_distance: Option<DistanceMetric>,
+    pub qdrant_create_collection: Option<bool>,
+    pub qdrant_batch_size: Option<usize>,
+    pub qdrant_timeout_secs: Option<u64>,
+    pub sqlite_path: Option<String>,
 }
 
 impl Config {
@@ -549,6 +833,69 @@ impl Config {
         if let Some(v) = env_lookup("MD2RAG_PRETTY") {
             self.output.pretty = parse_env_bool("MD2RAG_PRETTY", &v)?;
         }
+        if let Some(v) =
+            env_lookup("MD2RAG_EMBED_BASE_URL").or_else(|| env_lookup("OPENAI_BASE_URL"))
+        {
+            self.embed.base_url = v;
+        }
+        if let Some(v) = env_lookup("MD2RAG_EMBED_MODEL") {
+            self.embed.model = v;
+        }
+        if let Some(v) = env_lookup("MD2RAG_EMBED_API_KEY_ENV") {
+            self.embed.api_key_env = v;
+        }
+        if let Some(v) = env_lookup("MD2RAG_EMBED_BATCH_SIZE") {
+            self.embed.batch_size = parse_env_usize("MD2RAG_EMBED_BATCH_SIZE", &v)?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_EMBED_MAX_RETRIES") {
+            self.embed.max_retries = parse_env_usize("MD2RAG_EMBED_MAX_RETRIES", &v)?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_EMBED_TIMEOUT_SECS") {
+            self.embed.timeout_secs = parse_env_u64("MD2RAG_EMBED_TIMEOUT_SECS", &v)?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_EMBED_DIMENSIONS") {
+            self.embed.dimensions = if v.trim().eq_ignore_ascii_case("none") || v.trim().is_empty()
+            {
+                None
+            } else {
+                Some(parse_env_usize("MD2RAG_EMBED_DIMENSIONS", &v)?)
+            };
+        }
+        if let Some(v) = env_lookup("MD2RAG_SINK_TARGET") {
+            self.sink.target = if v.trim().eq_ignore_ascii_case("none") || v.trim().is_empty() {
+                None
+            } else {
+                Some(v.parse()?)
+            };
+        }
+        if let Some(v) = env_lookup("MD2RAG_SINK_USE_ORIGINAL_TEXT") {
+            self.sink.use_original_text = parse_env_bool("MD2RAG_SINK_USE_ORIGINAL_TEXT", &v)?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_QDRANT_URL").or_else(|| env_lookup("QDRANT_URL")) {
+            self.sink.qdrant.url = v;
+        }
+        if let Some(v) = env_lookup("MD2RAG_QDRANT_API_KEY_ENV") {
+            self.sink.qdrant.api_key_env = v;
+        }
+        if let Some(v) = env_lookup("MD2RAG_QDRANT_COLLECTION") {
+            self.sink.qdrant.collection = v;
+        }
+        if let Some(v) = env_lookup("MD2RAG_QDRANT_DISTANCE") {
+            self.sink.qdrant.distance = v.parse()?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_QDRANT_CREATE_COLLECTION") {
+            self.sink.qdrant.create_collection =
+                parse_env_bool("MD2RAG_QDRANT_CREATE_COLLECTION", &v)?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_QDRANT_BATCH_SIZE") {
+            self.sink.qdrant.batch_size = parse_env_usize("MD2RAG_QDRANT_BATCH_SIZE", &v)?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_QDRANT_TIMEOUT_SECS") {
+            self.sink.qdrant.timeout_secs = parse_env_u64("MD2RAG_QDRANT_TIMEOUT_SECS", &v)?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_SQLITE_PATH") {
+            self.sink.sqlite.path = v;
+        }
         Ok(())
     }
 
@@ -635,6 +982,51 @@ impl Config {
         if let Some(v) = overrides.pretty {
             self.output.pretty = v;
         }
+        if let Some(ref v) = overrides.embed_base_url {
+            self.embed.base_url = v.clone();
+        }
+        if let Some(ref v) = overrides.embed_model {
+            self.embed.model = v.clone();
+        }
+        if let Some(v) = overrides.embed_batch_size {
+            self.embed.batch_size = v;
+        }
+        if let Some(v) = overrides.embed_max_retries {
+            self.embed.max_retries = v;
+        }
+        if let Some(v) = overrides.embed_timeout_secs {
+            self.embed.timeout_secs = v;
+        }
+        if let Some(v) = overrides.embed_dimensions {
+            self.embed.dimensions = Some(v);
+        }
+        if let Some(v) = overrides.sink_target {
+            self.sink.target = Some(v);
+        }
+        if let Some(v) = overrides.sink_use_original_text {
+            self.sink.use_original_text = v;
+        }
+        if let Some(ref v) = overrides.qdrant_url {
+            self.sink.qdrant.url = v.clone();
+        }
+        if let Some(ref v) = overrides.qdrant_collection {
+            self.sink.qdrant.collection = v.clone();
+        }
+        if let Some(v) = overrides.qdrant_distance {
+            self.sink.qdrant.distance = v;
+        }
+        if let Some(v) = overrides.qdrant_create_collection {
+            self.sink.qdrant.create_collection = v;
+        }
+        if let Some(v) = overrides.qdrant_batch_size {
+            self.sink.qdrant.batch_size = v;
+        }
+        if let Some(v) = overrides.qdrant_timeout_secs {
+            self.sink.qdrant.timeout_secs = v;
+        }
+        if let Some(ref v) = overrides.sqlite_path {
+            self.sink.sqlite.path = v.clone();
+        }
     }
 
     /// Validates all configuration invariants fail-closed.
@@ -691,6 +1083,78 @@ impl Config {
                     "transform.context_template must contain the '{text}' placeholder".to_string(),
                 ));
             }
+        }
+
+        if self.embed.base_url.trim().is_empty() {
+            return Err(Md2RagError::Validation(
+                "embed.base_url must not be empty".to_string(),
+            ));
+        }
+        if self.embed.model.trim().is_empty() {
+            return Err(Md2RagError::Validation(
+                "embed.model must not be empty".to_string(),
+            ));
+        }
+        if self.embed.api_key_env.trim().is_empty() {
+            return Err(Md2RagError::Validation(
+                "embed.api_key_env must not be empty".to_string(),
+            ));
+        }
+        if self.embed.batch_size == 0 {
+            return Err(Md2RagError::Validation(
+                "embed.batch_size must be at least 1".to_string(),
+            ));
+        }
+        if self.embed.timeout_secs == 0 {
+            return Err(Md2RagError::Validation(
+                "embed.timeout_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.embed.dimensions == Some(0) {
+            return Err(Md2RagError::Validation(
+                "embed.dimensions must be at least 1 when set".to_string(),
+            ));
+        }
+
+        if self.sink.qdrant.url.trim().is_empty() {
+            return Err(Md2RagError::Validation(
+                "sink.qdrant.url must not be empty".to_string(),
+            ));
+        }
+        if self.sink.qdrant.api_key_env.trim().is_empty() {
+            return Err(Md2RagError::Validation(
+                "sink.qdrant.api_key_env must not be empty".to_string(),
+            ));
+        }
+        if self.sink.qdrant.collection.trim().is_empty() {
+            return Err(Md2RagError::Validation(
+                "sink.qdrant.collection must not be empty".to_string(),
+            ));
+        }
+        if self.sink.qdrant.batch_size == 0 {
+            return Err(Md2RagError::Validation(
+                "sink.qdrant.batch_size must be at least 1".to_string(),
+            ));
+        }
+        if self.sink.qdrant.timeout_secs == 0 {
+            return Err(Md2RagError::Validation(
+                "sink.qdrant.timeout_secs must be at least 1".to_string(),
+            ));
+        }
+        if self.sink.qdrant.hnsw.m == 0 {
+            return Err(Md2RagError::Validation(
+                "sink.qdrant.hnsw.m must be at least 1".to_string(),
+            ));
+        }
+        if self.sink.qdrant.hnsw.ef_construct == 0 {
+            return Err(Md2RagError::Validation(
+                "sink.qdrant.hnsw.ef_construct must be at least 1".to_string(),
+            ));
+        }
+        if self.sink.sqlite.path.trim().is_empty() {
+            return Err(Md2RagError::Validation(
+                "sink.sqlite.path must not be empty".to_string(),
+            ));
         }
 
         Ok(())
@@ -760,6 +1224,48 @@ clean_whitespace = true
 # Output format: "jsonl" | "json"
 format = "jsonl"
 pretty = false
+
+[embed]
+# OpenAI-compatible embeddings API base URL (env: MD2RAG_EMBED_BASE_URL or OPENAI_BASE_URL).
+base_url = "https://api.openai.com/v1"
+# Embedding model name (env: MD2RAG_EMBED_MODEL).
+model = "text-embedding-3-small"
+# Environment variable holding the optional Bearer token (never store raw secrets here).
+api_key_env = "OPENAI_API_KEY"
+batch_size = 64
+max_retries = 3
+timeout_secs = 60
+# Optional embedding vector dimensionality (supported by models such as text-embedding-3-*).
+# dimensions = 1536
+
+[sink]
+# Optional default vector sink target for `md2rag run`: "qdrant" | "sqlite"
+# target = "sqlite"
+# When true, prefer `original_text` (when present) over transformed `text` in sink payloads.
+use_original_text = false
+
+[sink.qdrant]
+# Qdrant REST endpoint (env: MD2RAG_QDRANT_URL or QDRANT_URL).
+url = "http://localhost:6333"
+# Environment variable holding the optional Qdrant API key (never store raw secrets here).
+api_key_env = "QDRANT_API_KEY"
+collection = "md2rag"
+# Similarity metric: "cosine" | "dot" | "euclid" | "manhattan"
+distance = "cosine"
+create_collection = true
+batch_size = 100
+timeout_secs = 60
+
+[sink.qdrant.hnsw]
+m = 16
+ef_construct = 200
+full_scan_threshold = 20000
+max_indexing_threads = 0
+on_disk = false
+
+[sink.sqlite]
+# Local SQLite database path (env: MD2RAG_SQLITE_PATH).
+path = "md2rag.db"
 "#
         .to_string()
     }
@@ -769,6 +1275,14 @@ fn parse_env_u8(name: &str, value: &str) -> Result<u8> {
     value.trim().parse::<u8>().map_err(|_| {
         Md2RagError::Config(format!(
             "invalid integer for {name}: '{value}' (expected u8)"
+        ))
+    })
+}
+
+fn parse_env_u64(name: &str, value: &str) -> Result<u64> {
+    value.trim().parse::<u64>().map_err(|_| {
+        Md2RagError::Config(format!(
+            "invalid integer for {name}: '{value}' (expected non-negative 64-bit integer)"
         ))
     })
 }

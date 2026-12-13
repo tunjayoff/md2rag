@@ -3,6 +3,7 @@
 pub mod chunker;
 pub mod cli;
 pub mod config;
+pub mod embed;
 pub mod error;
 pub mod input;
 pub mod model;
@@ -13,16 +14,22 @@ pub mod transform;
 
 pub use chunker::{chunk_inputs, chunk_markdown, inspect_inputs};
 pub use config::{
-    ChunkConfig, Config, ConfigOverrides, ElementPolicy, Locale, MetadataConfig, NormalizeConfig,
-    OutputConfig, OutputFormat, SizeUnit, TokenizerKind, TransformConfig,
+    resolve_env_secret, ChunkConfig, Config, ConfigOverrides, DistanceMetric, ElementPolicy,
+    EmbedConfig, HnswConfig, Locale, MetadataConfig, NormalizeConfig, OutputConfig, OutputFormat,
+    QdrantConfig, SinkConfig, SinkTarget, SizeUnit, SqliteConfig, TokenizerKind, TransformConfig,
 };
+pub use embed::EmbeddingClient;
 pub use error::{Md2RagError, Result};
 pub use input::{discover_inputs, read_input, InputSource};
 pub use model::{
-    content_hash, deterministic_chunk_id, Chunk, ChunkMetadata, FileInspectSummary, InspectReport,
-    CHUNK_ID_NAMESPACE, STDIN_SOURCE,
+    content_hash, deterministic_chunk_id, Chunk, ChunkMetadata, EmbedReport, EmbeddedChunk,
+    FileInspectSummary, InspectReport, UploadReport, CHUNK_ID_NAMESPACE, STDIN_SOURCE,
 };
 pub use parser::{parse_document, PageMarker, ParsedDocument, ParsedHeading};
-pub use sink::{read_chunks, write_chunks};
+pub use sink::{
+    decode_embedding_f32, encode_embedding_f32, payload_text, read_chunks, read_embedded_chunks,
+    validate_embedded_records, write_chunks, write_embedded_chunks, QdrantSink, SqliteSink,
+    VectorSink,
+};
 pub use tokenizer::{count_tokens, measure_size};
 pub use transform::{normalize_text, render_context_template, transform_markdown, TemplateContext};
