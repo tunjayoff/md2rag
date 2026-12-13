@@ -1,3 +1,5 @@
+mod pages;
+
 use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -33,6 +35,8 @@ pub enum Command {
     Inspect(InspectArgs),
     /// Convert Markdown inputs into embedding-ready RAG chunks.
     Chunk(ChunkArgs),
+    /// Enrich and audit chunk page numbers.
+    Pages(pages::PagesArgs),
 }
 
 #[derive(Debug, Args)]
@@ -184,6 +188,7 @@ pub fn execute(cli: Cli) -> Result<()> {
         Command::Init(args) => run_init(args),
         Command::Inspect(args) => run_inspect(cli.config.as_deref(), args),
         Command::Chunk(args) => run_chunk(cli.config.as_deref(), args),
+        Command::Pages(args) => pages::run_pages(args),
     }
 }
 
