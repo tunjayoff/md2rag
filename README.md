@@ -71,6 +71,26 @@ Or launch the embedded local web workbench to tune chunking, policies, TOC align
 md2rag serve --open
 ```
 
+## Web workbench
+
+`md2rag serve` starts a local HTTP server with the frontend embedded directly in the binary (no Node.js build step). It loads your `./md2rag.toml` if present and lets you inspect chunk boundaries, heading level distributions, token histograms, element policies, TOC page alignment/audits, live `md2rag.toml` export, and optional embedding/sink runs in real time.
+
+```bash
+md2rag serve --host 127.0.0.1 --port 3737 --open
+```
+
+![md2rag workbench chunk inspector](docs/images/workbench-chunks.png)
+
+*Live chunk preview, heading level readout (`H1`–`H6`), element policies, and clickable token distribution bars.*
+
+![md2rag workbench TOC alignment and page audit](docs/images/workbench-pages.png)
+
+*External TOC JSON alignment (`--locale tr`) and live page-numbering anomaly audit.*
+
+![md2rag workbench live md2rag.toml export](docs/images/workbench-toml.png)
+
+*Live `md2rag.toml` generation synced to every parameter in the left rail.*
+
 ## Commands
 
 | Command | Purpose |
@@ -109,7 +129,7 @@ Each record produced by `md2rag chunk` has this shape:
     "chunk_index": 0,
     "chunk_count": 1,
     "frontmatter": {
-      "author": "Jane Doe"
+      "author": "Mert Kaya"
     }
   }
 }
