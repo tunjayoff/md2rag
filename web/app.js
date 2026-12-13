@@ -581,9 +581,9 @@
     });
   }
 
-  function loadSampleById(sampleId, { autoLoadToc = false } = {}) {
+  function loadSampleById(sampleId, { autoLoadToc = false, silent = false } = {}) {
     const sample = state.samples.find((s) => s.id === sampleId);
-    if (!sample) return;
+    if (!sample) return Promise.resolve();
 
     state.activeSampleId = sample.id;
     state.selectedChunkIdx = null;
@@ -599,8 +599,11 @@
       els.tocJsonInput.value = "";
     }
 
-    scheduleChunkPreview(true);
-    showToast(`Loaded ${sample.label}`);
+    window.clearTimeout(state.debounceTimer);
+    if (!silent) {
+      showToast(`Loaded ${sample.label}`);
+    }
+    return runChunkPreview();
   }
 
   function applyPreset(presetName) {
@@ -1164,7 +1167,7 @@
       renderToml();
 
       if (state.samples.length) {
-        loadSampleById(state.samples[0].id, { autoLoadToc: false });
+        await loadSampleById(state.samples[0].id, { autoLoadToc: false, silent: true });
       }
     } catch (err) {
       showValidationError(`Workbench initialization failed: ${err.message || err}`);

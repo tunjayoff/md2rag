@@ -6,7 +6,7 @@
   <title>md2rag — Markdown to RAG Workbench</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
@@ -284,8 +284,8 @@
             <input type="search" id="chunkFilterInput" class="input input--sm" placeholder="Filter chunks...">
           </div>
 
-          <div class="pane-bar__group">
-            <div class="segmented segmented--compact" id="chunkViewMode" role="group" aria-label="Chunk display mode">
+          <div class="pane-bar__group pane-bar__group--wrap">
+            <div class="segmented segmented--compact segmented--auto" id="chunkViewMode" role="group" aria-label="Chunk display mode">
               <button type="button" class="segmented__btn is-active" data-mode="transformed">Transformed</button>
               <button type="button" class="segmented__btn" data-mode="original">Original</button>
               <button type="button" class="segmented__btn" data-mode="json">JSON</button>
