@@ -120,6 +120,48 @@ pub struct InspectReport {
     pub overlap: usize,
 }
 
+/// A [`Chunk`] paired with its dense embedding vector and model metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EmbeddedChunk {
+    /// Underlying chunk content and metadata, flattened in serialized JSON/JSONL.
+    #[serde(flatten)]
+    pub chunk: Chunk,
+    /// Dense floating-point embedding vector.
+    pub embedding: Vec<f32>,
+    /// Embedding model identifier used to produce `embedding`.
+    pub embedding_model: String,
+    /// Dimensionality of `embedding`.
+    pub embedding_dim: usize,
+}
+
+/// Summary report produced after embedding a batch of chunks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EmbedReport {
+    /// Total number of input chunks processed.
+    pub total_chunks: usize,
+    /// Number of chunks newly embedded via the embedding provider.
+    pub embedded_chunks: usize,
+    /// Number of chunks reused from the incremental cache.
+    pub cached_chunks: usize,
+    /// Dimensionality of the produced embeddings (0 when `total_chunks == 0`).
+    pub embedding_dim: usize,
+    /// Embedding model identifier used.
+    pub model: String,
+}
+
+/// Summary report produced after upserting embedded chunks into a vector sink.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UploadReport {
+    /// Logical sink target name (e.g. `"qdrant"` or `"sqlite"`).
+    pub target: String,
+    /// Destination identifier (e.g. Qdrant collection URL or SQLite database path).
+    pub destination: String,
+    /// Total number of embedded chunks upserted.
+    pub uploaded_chunks: usize,
+    /// Whether the destination collection/table was newly created during this upload.
+    pub collection_created: bool,
+}
+
 /// Computes a deterministic UUIDv5 for a chunk slot `(source, heading_path, chunk_index)`.
 ///
 /// Length-prefixed encoding prevents ambiguity between path segments containing delimiters.

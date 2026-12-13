@@ -3,9 +3,12 @@ use std::io::{self, BufWriter, Read, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
 use crate::config::OutputFormat;
 use crate::error::{Md2RagError, Result};
-use crate::model::Chunk;
+use crate::model::{Chunk, EmbeddedChunk};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -16,32 +19,69 @@ pub fn write_chunks(
     format: OutputFormat,
     pretty: bool,
 ) -> Result<()> {
-    match output {
-        None => write_chunks_to_stdout(chunks, format, pretty),
-        Some(path) if path == Path::new("-") => write_chunks_to_stdout(chunks, format, pretty),
-        Some(path) => write_chunks_to_file(chunks, path, format, pretty),
-    }
+    write_records(chunks, output, format, pretty, "chunks")
 }
 
 /// Reads previously serialized [`Chunk`] records from stdin (when `input` is `None` or `"-"`)
 /// or from a file, auto-detecting JSON array vs JSONL format.
 pub fn read_chunks(input: Option<&Path>) -> Result<Vec<Chunk>> {
+    read_records(input, "chunks")
+}
+
+/// Serializes `records` to stdout (when `output` is `None` or `"-"`) or atomically to a file.
+pub fn write_embedded_chunks(
+    records: &[EmbeddedChunk],
+    output: Option<&Path>,
+    format: OutputFormat,
+    pretty: bool,
+) -> Result<()> {
+    write_records(records, output, format, pretty, "embedded chunks")
+}
+
+/// Reads previously serialized [`EmbeddedChunk`] records from stdin (when `input` is `None` or `"-"`)
+/// or from a file, auto-detecting JSON array vs JSONL format.
+pub fn read_embedded_chunks(input: Option<&Path>) -> Result<Vec<EmbeddedChunk>> {
+    read_records(input, "embedded chunks")
+}
+
+fn write_records<T: Serialize>(
+    records: &[T],
+    output: Option<&Path>,
+    format: OutputFormat,
+    pretty: bool,
+    kind_label: &str,
+) -> Result<()> {
+    match output {
+        None => write_records_to_stdout(records, format, pretty, kind_label),
+        Some(path) if path == Path::new("-") => {
+            write_records_to_stdout(records, format, pretty, kind_label)
+        }
+        Some(path) => write_records_to_file(records, path, format, pretty, kind_label),
+    }
+}
+
+fn read_records<T: DeserializeOwned>(input: Option<&Path>, kind_label: &str) -> Result<Vec<T>> {
     let (raw, is_jsonl_ext, label) = match input {
-        None => (read_stdin_utf8()?, false, "<stdin>".to_string()),
-        Some(path) if path == Path::new("-") => (read_stdin_utf8()?, false, "<stdin>".to_string()),
+        None => (read_stdin_utf8(kind_label)?, false, "<stdin>".to_string()),
+        Some(path) if path == Path::new("-") => {
+            (read_stdin_utf8(kind_label)?, false, "<stdin>".to_string())
+        }
         Some(path) => {
             if !path.exists() {
                 return Err(Md2RagError::InputNotFound(format!(
-                    "chunks file does not exist: '{}'",
+                    "{kind_label} file does not exist: '{}'",
                     path.display()
                 )));
             }
             let bytes = fs::read(path).map_err(|err| {
-                Md2RagError::io(format!("reading chunks file '{}'", path.display()), err)
+                Md2RagError::io(
+                    format!("reading {kind_label} file '{}'", path.display()),
+                    err,
+                )
             })?;
             let text = String::from_utf8(bytes).map_err(|err| {
                 Md2RagError::Parse(format!(
-                    "chunks file '{}' contains invalid UTF-8: {err}",
+                    "{kind_label} file '{}' contains invalid UTF-8: {err}",
                     path.display()
                 ))
             })?;
@@ -55,23 +95,29 @@ pub fn read_chunks(input: Option<&Path>) -> Result<Vec<Chunk>> {
         }
     };
 
-    parse_chunks_str(&raw, is_jsonl_ext, &label)
+    parse_records_str(&raw, is_jsonl_ext, &label)
 }
 
-fn write_chunks_to_stdout(chunks: &[Chunk], format: OutputFormat, pretty: bool) -> Result<()> {
+fn write_records_to_stdout<T: Serialize>(
+    records: &[T],
+    format: OutputFormat,
+    pretty: bool,
+    kind_label: &str,
+) -> Result<()> {
     let stdout = io::stdout();
     let mut writer = BufWriter::new(stdout.lock());
-    write_chunks_to_writer(chunks, &mut writer, format, pretty, "stdout")?;
+    write_records_to_writer(records, &mut writer, format, pretty, "stdout", kind_label)?;
     writer
         .flush()
         .map_err(|err| Md2RagError::io("flushing stdout", err))
 }
 
-fn write_chunks_to_file(
-    chunks: &[Chunk],
+fn write_records_to_file<T: Serialize>(
+    records: &[T],
     path: &Path,
     format: OutputFormat,
     pretty: bool,
+    kind_label: &str,
 ) -> Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -90,12 +136,13 @@ fn write_chunks_to_file(
             Md2RagError::io(format!("creating temp file '{}'", temp_path.display()), err)
         })?;
         let mut writer = BufWriter::new(file);
-        write_chunks_to_writer(
-            chunks,
+        write_records_to_writer(
+            records,
             &mut writer,
             format,
             pretty,
             &path.display().to_string(),
+            kind_label,
         )?;
         writer.flush().map_err(|err| {
             Md2RagError::io(format!("flushing temp file '{}'", temp_path.display()), err)
@@ -131,20 +178,21 @@ fn sibling_temp_path(target: &Path) -> std::path::PathBuf {
     }
 }
 
-fn write_chunks_to_writer<W: Write>(
-    chunks: &[Chunk],
+fn write_records_to_writer<T: Serialize, W: Write>(
+    records: &[T],
     writer: &mut W,
     format: OutputFormat,
     pretty: bool,
     target_label: &str,
+    kind_label: &str,
 ) -> Result<()> {
     match format {
         OutputFormat::Jsonl => {
-            for chunk in chunks {
-                serde_json::to_writer(&mut *writer, chunk).map_err(|err| {
+            for (idx, record) in records.iter().enumerate() {
+                serde_json::to_writer(&mut *writer, record).map_err(|err| {
                     Md2RagError::Serialization(format!(
-                        "failed to serialize chunk '{}' to JSONL: {err}",
-                        chunk.id
+                        "failed to serialize {kind_label} record {} to JSONL: {err}",
+                        idx + 1
                     ))
                 })?;
                 writer
@@ -154,12 +202,14 @@ fn write_chunks_to_writer<W: Write>(
         }
         OutputFormat::Json => {
             let res = if pretty {
-                serde_json::to_writer_pretty(&mut *writer, chunks)
+                serde_json::to_writer_pretty(&mut *writer, records)
             } else {
-                serde_json::to_writer(&mut *writer, chunks)
+                serde_json::to_writer(&mut *writer, records)
             };
             res.map_err(|err| {
-                Md2RagError::Serialization(format!("failed to serialize chunks to JSON: {err}"))
+                Md2RagError::Serialization(format!(
+                    "failed to serialize {kind_label} to JSON: {err}"
+                ))
             })?;
             writer
                 .write_all(b"\n")
@@ -170,41 +220,45 @@ fn write_chunks_to_writer<W: Write>(
     Ok(())
 }
 
-fn read_stdin_utf8() -> Result<String> {
+fn read_stdin_utf8(kind_label: &str) -> Result<String> {
     let mut bytes = Vec::new();
     io::stdin()
         .read_to_end(&mut bytes)
-        .map_err(|err| Md2RagError::io("reading chunks from stdin", err))?;
+        .map_err(|err| Md2RagError::io(format!("reading {kind_label} from stdin"), err))?;
     String::from_utf8(bytes)
         .map_err(|err| Md2RagError::Parse(format!("stdin contains invalid UTF-8: {err}")))
 }
 
-fn parse_chunks_str(raw: &str, prefer_jsonl: bool, label: &str) -> Result<Vec<Chunk>> {
+fn parse_records_str<T: DeserializeOwned>(
+    raw: &str,
+    prefer_jsonl: bool,
+    label: &str,
+) -> Result<Vec<T>> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
 
     if trimmed.starts_with('[') && !prefer_jsonl {
-        return serde_json::from_str::<Vec<Chunk>>(trimmed).map_err(|err| {
+        return serde_json::from_str::<Vec<T>>(trimmed).map_err(|err| {
             Md2RagError::Serialization(format!("failed to parse JSON array from '{label}': {err}"))
         });
     }
 
-    let mut chunks = Vec::new();
+    let mut records = Vec::new();
     for (idx, line) in raw.lines().enumerate() {
         let line_trimmed = line.trim();
         if line_trimmed.is_empty() {
             continue;
         }
-        let chunk: Chunk = serde_json::from_str(line_trimmed).map_err(|err| {
+        let record: T = serde_json::from_str(line_trimmed).map_err(|err| {
             Md2RagError::Serialization(format!(
                 "failed to parse JSONL record at line {} of '{label}': {err}",
                 idx + 1
             ))
         })?;
-        chunks.push(chunk);
+        records.push(record);
     }
 
-    Ok(chunks)
+    Ok(records)
 }

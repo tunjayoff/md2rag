@@ -15,6 +15,10 @@ use crate::error::{Md2RagError, Result};
 use crate::model::InspectReport;
 use crate::sink::write_chunks;
 
+pub mod pipeline;
+
+use pipeline::{EmbedArgs, RunArgs, UploadArgs};
+
 /// General-purpose Markdown to embedding-ready RAG chunker.
 #[derive(Debug, Parser)]
 #[command(name = "md2rag", version, about, propagate_version = true)]
@@ -37,6 +41,12 @@ pub enum Command {
     Chunk(ChunkArgs),
     /// Enrich and audit chunk page numbers.
     Pages(pages::PagesArgs),
+    /// Embed serialized chunks via an OpenAI-compatible embeddings API.
+    Embed(EmbedArgs),
+    /// Upload embedded chunks into a vector database sink (Qdrant or SQLite).
+    Upload(UploadArgs),
+    /// Run the end-to-end Markdown -> chunk -> embed -> sink pipeline.
+    Run(Box<RunArgs>),
 }
 
 #[derive(Debug, Args)]
@@ -189,6 +199,9 @@ pub fn execute(cli: Cli) -> Result<()> {
         Command::Inspect(args) => run_inspect(cli.config.as_deref(), args),
         Command::Chunk(args) => run_chunk(cli.config.as_deref(), args),
         Command::Pages(args) => pages::run_pages(args),
+        Command::Embed(args) => pipeline::run_embed(cli.config.as_deref(), args),
+        Command::Upload(args) => pipeline::run_upload(cli.config.as_deref(), args),
+        Command::Run(args) => pipeline::run_pipeline(cli.config.as_deref(), *args),
     }
 }
 
