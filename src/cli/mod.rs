@@ -47,6 +47,23 @@ pub enum Command {
     Upload(UploadArgs),
     /// Run the end-to-end Markdown -> chunk -> embed -> sink pipeline.
     Run(Box<RunArgs>),
+    /// Launch the local interactive web workbench.
+    Serve(ServeArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct ServeArgs {
+    /// Host address to bind the workbench HTTP server to.
+    #[arg(long, default_value = crate::web::DEFAULT_HOST, env = "MD2RAG_HOST")]
+    pub host: String,
+
+    /// TCP port for the workbench HTTP server.
+    #[arg(long, default_value_t = crate::web::DEFAULT_PORT, env = "MD2RAG_PORT")]
+    pub port: u16,
+
+    /// Attempt to open the workbench URL in the default browser on startup.
+    #[arg(long)]
+    pub open: bool,
 }
 
 #[derive(Debug, Args)]
@@ -206,7 +223,17 @@ pub fn execute(cli: Cli) -> Result<()> {
         Command::Embed(args) => pipeline::run_embed(cli.config.as_deref(), args),
         Command::Upload(args) => pipeline::run_upload(cli.config.as_deref(), args),
         Command::Run(args) => pipeline::run_pipeline(cli.config.as_deref(), *args),
+        Command::Serve(args) => run_serve(cli.config.as_deref(), args),
     }
+}
+
+fn run_serve(config_path: Option<&std::path::Path>, args: ServeArgs) -> Result<()> {
+    let config = Config::load(config_path, &ConfigOverrides::default())?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| Md2RagError::io("initializing async runtime", err))?;
+    runtime.block_on(crate::web::serve(&args.host, args.port, config, args.open))
 }
 
 fn run_init(args: InitArgs) -> Result<()> {

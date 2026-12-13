@@ -65,6 +65,12 @@ md2rag init
 md2rag run docs/ --to sqlite --sqlite-path rag.db --cache embedded.jsonl -o embedded.jsonl
 ```
 
+Or launch the embedded local web workbench to tune chunking, policies, TOC alignment, and sinks interactively:
+
+```bash
+md2rag serve --open
+```
+
 ## Commands
 
 | Command | Purpose |
@@ -77,6 +83,7 @@ md2rag run docs/ --to sqlite --sqlite-path rag.db --cache embedded.jsonl -o embe
 | `md2rag embed <input>` | Generate embeddings via any OpenAI-compatible `/embeddings` endpoint with `--cache` reuse |
 | `md2rag upload <input> --to <qdrant\|sqlite>` | Upsert embedded chunks idempotently into Qdrant or SQLite |
 | `md2rag run <inputs...>` | Run `chunk -> embed -> upload` from `md2rag.toml` and CLI overrides |
+| `md2rag serve` | Launch the embedded local web workbench (`--host`, `--port`, `--open`) |
 
 ## Chunk schema
 

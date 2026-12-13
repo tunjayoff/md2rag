@@ -12,6 +12,15 @@ use crate::model::{Chunk, EmbeddedChunk};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Serializes `chunks` into an in-memory JSON or JSONL string.
+pub fn format_chunks(chunks: &[Chunk], format: OutputFormat, pretty: bool) -> Result<String> {
+    let mut buf = Vec::new();
+    write_records_to_writer(chunks, &mut buf, format, pretty, "memory", "chunks")?;
+    String::from_utf8(buf).map_err(|err| {
+        Md2RagError::Serialization(format!("serialized chunks contained invalid UTF-8: {err}"))
+    })
+}
+
 /// Serializes `chunks` to stdout (when `output` is `None` or `"-"`) or atomically to a file.
 pub fn write_chunks(
     chunks: &[Chunk],

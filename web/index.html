@@ -1,0 +1,532 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>md2rag — Markdown to RAG Workbench</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Space+Grotesk:wght@500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar" role="banner">
+    <div class="topbar__left">
+      <button
+        type="button"
+        id="drawerToggleBtn"
+        class="btn btn--ghost btn--icon-text topbar__drawer-btn"
+        aria-label="Toggle controls"
+        aria-expanded="false"
+        aria-controls="controlRail"
+      >
+        <svg class="icon" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.5 4h11M2.5 8h11M2.5 12h11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" fill="none"/>
+        </svg>
+        <span>Controls</span>
+      </button>
+
+      <a href="/" class="wordmark" aria-label="md2rag workbench home">
+        <span class="wordmark__name">md2rag</span>
+        <span class="wordmark__ver" id="versionTag">v2</span>
+      </a>
+
+      <nav class="tabs tabs--desktop" role="tablist" aria-label="Inspection views">
+        <button type="button" class="tab is-active" role="tab" aria-selected="true" data-view="chunks">Chunks</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-view="pages">Pages &amp; TOC</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-view="toml">Config TOML</button>
+        <button type="button" class="tab" role="tab" aria-selected="false" data-view="pipeline">Embed &amp; Sink</button>
+      </nav>
+    </div>
+
+    <div class="topbar__right">
+      <div class="readout" id="liveReadout" aria-live="polite">
+        <span class="readout__item"><strong id="statChunks">0</strong> chunks</span>
+        <span class="readout__sep" aria-hidden="true">/</span>
+        <span class="readout__item"><strong id="statTokens">0</strong> tokens</span>
+        <span class="readout__sep" aria-hidden="true">/</span>
+        <span class="readout__item"><strong id="statDuration">0</strong> ms</span>
+      </div>
+
+      <button type="button" id="cmdkBtn" class="cmdk-trigger" aria-label="Open command palette">
+        <span class="cmdk-trigger__label">Commands</span>
+        <kbd class="kbd">⌘K</kbd>
+      </button>
+
+      <button type="button" id="exportJsonlBtn" class="btn btn--primary">Export JSONL</button>
+    </div>
+  </header>
+
+  <nav class="tabs tabs--mobile" role="tablist" aria-label="Inspection views">
+    <button type="button" class="tab is-active" role="tab" aria-selected="true" data-view="chunks">Chunks</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-view="pages">Pages &amp; TOC</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-view="toml">Config TOML</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-view="pipeline">Embed &amp; Sink</button>
+  </nav>
+
+  <div class="drawer-backdrop" id="drawerBackdrop" hidden></div>
+
+  <main class="workbench" id="workbench">
+    <aside class="rail" id="controlRail" aria-label="Chunking parameters">
+      <div class="rail__mobile-head">
+        <span class="rail__mobile-title">Parameters</span>
+        <button type="button" id="drawerCloseBtn" class="btn btn--ghost btn--sm">Close</button>
+      </div>
+
+      <div id="validationBanner" class="banner banner--danger" role="alert" hidden></div>
+
+      <section class="rail-section">
+        <div class="rail-section__head">
+          <h2 class="rail-section__title">Presets</h2>
+        </div>
+        <div class="preset-row">
+          <button type="button" class="btn btn--subtle btn--sm" data-preset="clean_rag">Clean RAG</button>
+          <button type="button" class="btn btn--subtle btn--sm" data-preset="turkish_book">Turkish Book</button>
+          <button type="button" class="btn btn--subtle btn--sm" data-preset="raw_code">Raw Code</button>
+        </div>
+      </section>
+
+      <section class="rail-section">
+        <div class="rail-section__head">
+          <h2 class="rail-section__title">Splitting</h2>
+        </div>
+
+        <div class="field">
+          <label class="field__label">Heading depth</label>
+          <div class="segmented segmented--six" id="depthControl" role="group" aria-label="Heading depth">
+            <button type="button" class="segmented__btn" data-depth="1">1</button>
+            <button type="button" class="segmented__btn" data-depth="2">2</button>
+            <button type="button" class="segmented__btn" data-depth="3">3</button>
+            <button type="button" class="segmented__btn" data-depth="4">4</button>
+            <button type="button" class="segmented__btn" data-depth="5">5</button>
+            <button type="button" class="segmented__btn" data-depth="6">6</button>
+          </div>
+        </div>
+
+        <div class="field-pair">
+          <div class="field">
+            <label class="field__label" for="maxSizeInput">Max size</label>
+            <input type="number" id="maxSizeInput" class="input input--mono" min="1" step="1" placeholder="Unlimited">
+          </div>
+          <div class="field">
+            <label class="field__label" for="overlapInput">Overlap</label>
+            <input type="number" id="overlapInput" class="input input--mono" min="0" step="1" value="0">
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field__label">Size unit</label>
+          <div class="segmented" id="sizeUnitControl" role="group" aria-label="Size unit">
+            <button type="button" class="segmented__btn" data-value="tokens">Tokens</button>
+            <button type="button" class="segmented__btn" data-value="chars">Chars</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label class="field__label">Tokenizer</label>
+          <div class="segmented" id="tokenizerControl" role="group" aria-label="Tokenizer">
+            <button type="button" class="segmented__btn" data-value="cl100k_base">cl100k</button>
+            <button type="button" class="segmented__btn" data-value="o200k_base">o200k</button>
+          </div>
+        </div>
+
+        <div class="check-grid">
+          <label class="check">
+            <input type="checkbox" id="renameHeadersInput">
+            <span>Rename headers</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="includePreambleInput">
+            <span>Include preamble</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="filterEmptyInput" checked>
+            <span>Filter empty</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="keepOriginalInput" checked>
+            <span>Keep original</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="rail-section">
+        <div class="rail-section__head">
+          <h2 class="rail-section__title">Element policies</h2>
+        </div>
+
+        <div class="policy-list">
+          <div class="policy-row">
+            <span class="policy-row__label">Code</span>
+            <div class="segmented segmented--compact" data-policy="code_blocks" role="group" aria-label="Code blocks policy">
+              <button type="button" class="segmented__btn" data-value="keep">Keep</button>
+              <button type="button" class="segmented__btn" data-value="flatten">Flatten</button>
+              <button type="button" class="segmented__btn" data-value="strip">Strip</button>
+            </div>
+          </div>
+
+          <div class="policy-row">
+            <span class="policy-row__label">Tables</span>
+            <div class="segmented segmented--compact" data-policy="tables" role="group" aria-label="Tables policy">
+              <button type="button" class="segmented__btn" data-value="keep">Keep</button>
+              <button type="button" class="segmented__btn" data-value="flatten">Flatten</button>
+              <button type="button" class="segmented__btn" data-value="strip">Strip</button>
+            </div>
+          </div>
+
+          <div class="policy-row">
+            <span class="policy-row__label">Links</span>
+            <div class="segmented segmented--compact" data-policy="links" role="group" aria-label="Links policy">
+              <button type="button" class="segmented__btn" data-value="keep">Keep</button>
+              <button type="button" class="segmented__btn" data-value="flatten">Flatten</button>
+              <button type="button" class="segmented__btn" data-value="strip">Strip</button>
+            </div>
+          </div>
+
+          <div class="policy-row">
+            <span class="policy-row__label">Images</span>
+            <div class="segmented segmented--compact" data-policy="images" role="group" aria-label="Images policy">
+              <button type="button" class="segmented__btn" data-value="keep">Keep</button>
+              <button type="button" class="segmented__btn" data-value="flatten">Flatten</button>
+              <button type="button" class="segmented__btn" data-value="strip">Strip</button>
+            </div>
+          </div>
+
+          <div class="policy-row">
+            <span class="policy-row__label">HTML</span>
+            <div class="segmented segmented--compact" data-policy="html" role="group" aria-label="Raw HTML policy">
+              <button type="button" class="segmented__btn" data-value="keep">Keep</button>
+              <button type="button" class="segmented__btn" data-value="flatten">Flatten</button>
+              <button type="button" class="segmented__btn" data-value="strip">Strip</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="rail-section">
+        <div class="rail-section__head">
+          <h2 class="rail-section__title">Transform</h2>
+        </div>
+
+        <div class="field">
+          <label class="field__label" for="contextTemplateInput">Context template</label>
+          <textarea
+            id="contextTemplateInput"
+            class="input input--mono input--textarea-sm"
+            rows="2"
+            placeholder="{title} > {heading_path}&#10;&#10;{text}"
+            spellcheck="false"
+          ></textarea>
+        </div>
+
+        <div class="check-grid">
+          <label class="check">
+            <input type="checkbox" id="normalizeEnabledInput">
+            <span>Normalize text</span>
+          </label>
+          <label class="check">
+            <input type="checkbox" id="stripAccentsInput">
+            <span>Strip accents</span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label class="field__label">Locale</label>
+          <div class="segmented" id="normLocaleControl" role="group" aria-label="Normalization locale">
+            <button type="button" class="segmented__btn" data-value="default">Default</button>
+            <button type="button" class="segmented__btn" data-value="tr">Turkish (tr)</button>
+          </div>
+        </div>
+      </section>
+    </aside>
+
+    <section class="pane pane--editor" id="editorPane" aria-label="Markdown input">
+      <div class="pane-bar">
+        <div class="pane-bar__group">
+          <label class="sr-only" for="sampleSelect">Sample document</label>
+          <select id="sampleSelect" class="select select--sm" aria-label="Load sample document"></select>
+          <button type="button" id="uploadMdBtn" class="btn btn--subtle btn--sm">Upload .md</button>
+          <input type="file" id="uploadMdInput" accept=".md,.markdown,.txt" hidden>
+        </div>
+        <div class="pane-bar__group pane-bar__group--grow">
+          <label class="sr-only" for="sourceNameInput">Source filename</label>
+          <input type="text" id="sourceNameInput" class="input input--mono input--sm" value="technical_guide.md" placeholder="source.md">
+          <button type="button" id="clearEditorBtn" class="btn btn--ghost btn--sm">Clear</button>
+        </div>
+      </div>
+
+      <div class="editor-wrap" id="editorDropZone">
+        <textarea
+          id="markdownInput"
+          class="editor"
+          spellcheck="false"
+          aria-label="Markdown source editor"
+          placeholder="Paste Markdown here or drop a .md file..."
+        ></textarea>
+        <div class="drop-hint" id="dropHint" hidden>Drop Markdown file to load</div>
+      </div>
+    </section>
+
+    <section class="pane pane--inspect" aria-label="Inspection output">
+      <!-- View 1: Chunks -->
+      <div class="view is-active" id="view-chunks" role="tabpanel">
+        <div class="dist-strip" id="distStrip">
+          <div class="dist-strip__meta">
+            <span class="dist-strip__label">Token distribution</span>
+            <span class="dist-strip__stats" id="distStats">min 0 · avg 0 · max 0</span>
+          </div>
+          <div class="dist-bars" id="distBars" role="list" aria-label="Chunk token distribution"></div>
+        </div>
+
+        <div class="pane-bar pane-bar--wrap">
+          <div class="pane-bar__group pane-bar__group--grow">
+            <label class="sr-only" for="chunkFilterInput">Filter chunks</label>
+            <input type="search" id="chunkFilterInput" class="input input--sm" placeholder="Filter chunks...">
+          </div>
+
+          <div class="pane-bar__group">
+            <div class="segmented segmented--compact" id="chunkViewMode" role="group" aria-label="Chunk display mode">
+              <button type="button" class="segmented__btn is-active" data-mode="transformed">Transformed</button>
+              <button type="button" class="segmented__btn" data-mode="original">Original</button>
+              <button type="button" class="segmented__btn" data-mode="json">JSON</button>
+            </div>
+            <button type="button" id="exportJsonBtn" class="btn btn--subtle btn--sm">JSON</button>
+            <button type="button" id="copyIdsBtn" class="btn btn--ghost btn--sm">Copy IDs</button>
+          </div>
+        </div>
+
+        <div class="chunk-list" id="chunkList" aria-live="polite"></div>
+      </div>
+
+      <!-- View 2: Pages & TOC -->
+      <div class="view" id="view-pages" role="tabpanel" hidden>
+        <div class="pane-bar">
+          <div class="pane-bar__group">
+            <span class="pane-bar__title">TOC JSON alignment</span>
+          </div>
+          <div class="pane-bar__group">
+            <button type="button" id="loadSampleTocBtn" class="btn btn--subtle btn--sm">Load sample TOC</button>
+            <button type="button" id="uploadTocBtn" class="btn btn--subtle btn--sm">Upload TOC</button>
+            <input type="file" id="uploadTocInput" accept=".json" hidden>
+            <button type="button" id="clearTocBtn" class="btn btn--ghost btn--sm">Clear</button>
+            <button type="button" id="applyTocBtn" class="btn btn--primary btn--sm">Apply TOC</button>
+          </div>
+        </div>
+
+        <div class="view-body">
+          <div class="field">
+            <label class="field__label" for="tocJsonInput">Table of contents JSON</label>
+            <textarea
+              id="tocJsonInput"
+              class="input input--mono input--textarea-md"
+              rows="7"
+              spellcheck="false"
+              placeholder='[{"title": "Chapter 1", "page": 1}]'
+            ></textarea>
+          </div>
+
+          <div class="toc-options">
+            <div class="field">
+              <label class="field__label">TOC locale</label>
+              <div class="segmented" id="tocLocaleControl" role="group" aria-label="TOC locale">
+                <button type="button" class="segmented__btn" data-value="default">Default</button>
+                <button type="button" class="segmented__btn" data-value="tr">Turkish (tr)</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label class="field__label" for="auditMaxConsecutiveInput">Max consecutive</label>
+              <input type="number" id="auditMaxConsecutiveInput" class="input input--mono" min="1" step="1" value="3">
+            </div>
+          </div>
+
+          <div class="check-row">
+            <label class="check">
+              <input type="checkbox" id="tocOverwriteInput">
+              <span>Overwrite existing</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="tocFallbackInput">
+              <span>Fallback to floor</span>
+            </label>
+            <label class="check">
+              <input type="checkbox" id="tocSortInput">
+              <span>Sort by page</span>
+            </label>
+          </div>
+
+          <div class="metric-strip" id="tocReportStrip" hidden>
+            <div class="metric-cell">
+              <span class="metric-cell__label">Matched</span>
+              <strong class="metric-cell__value" id="tocMatched">0</strong>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-cell__label">Preserved</span>
+              <strong class="metric-cell__value" id="tocPreserved">0</strong>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-cell__label">Fallback</span>
+              <strong class="metric-cell__value" id="tocFallback">0</strong>
+            </div>
+            <div class="metric-cell">
+              <span class="metric-cell__label">Unmatched</span>
+              <strong class="metric-cell__value" id="tocUnmatched">0</strong>
+            </div>
+          </div>
+
+          <div class="audit-panel">
+            <div class="audit-panel__head">
+              <h3 class="audit-panel__title">Page audit</h3>
+              <span class="audit-panel__meta" id="auditMeta">Waiting for page data</span>
+            </div>
+            <div id="auditStatusBanner" class="banner" hidden></div>
+            <div id="auditIssueList" class="issue-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- View 3: Config TOML -->
+      <div class="view" id="view-toml" role="tabpanel" hidden>
+        <div class="pane-bar">
+          <div class="pane-bar__group">
+            <span class="pane-bar__title">md2rag.toml</span>
+          </div>
+          <div class="pane-bar__group">
+            <button type="button" id="copyTomlBtn" class="btn btn--subtle btn--sm">Copy TOML</button>
+            <button type="button" id="downloadTomlBtn" class="btn btn--primary btn--sm">Download md2rag.toml</button>
+          </div>
+        </div>
+
+        <div class="view-body view-body--code">
+          <pre class="code-surface" id="tomlPreview" tabindex="0"></pre>
+        </div>
+      </div>
+
+      <!-- View 4: Embed & Sink -->
+      <div class="view" id="view-pipeline" role="tabpanel" hidden>
+        <div class="pane-bar">
+          <div class="pane-bar__group">
+            <span class="pane-bar__title">Embed &amp; vector sink</span>
+          </div>
+          <div class="pane-bar__group">
+            <button type="button" id="runPipelineBtn" class="btn btn--primary btn--sm">Run pipeline</button>
+          </div>
+        </div>
+
+        <div class="view-body">
+          <form id="pipelineForm" class="pipeline-form" novalidate>
+            <div class="form-section">
+              <h3 class="form-section__title">Embedding endpoint</h3>
+              <div class="form-grid">
+                <div class="field field--span-2">
+                  <label class="field__label" for="embedBaseUrlInput">Base URL</label>
+                  <input type="url" id="embedBaseUrlInput" class="input input--mono" placeholder="https://api.openai.com/v1">
+                </div>
+                <div class="field">
+                  <label class="field__label" for="embedModelInput">Model</label>
+                  <input type="text" id="embedModelInput" class="input input--mono" placeholder="text-embedding-3-small">
+                </div>
+                <div class="field">
+                  <label class="field__label" for="embedBatchSizeInput">Batch size</label>
+                  <input type="number" id="embedBatchSizeInput" class="input input--mono" min="1" step="1" value="64">
+                </div>
+                <div class="field">
+                  <label class="field__label" for="embedApiKeyInput">API key</label>
+                  <input type="password" id="embedApiKeyInput" class="input input--mono" autocomplete="off" placeholder="Optional for local servers">
+                  <span class="field__hint">Session only — kept in request memory, never saved or logged.</span>
+                </div>
+                <div class="field">
+                  <label class="field__label" for="embedDimensionsInput">Dimensions</label>
+                  <input type="number" id="embedDimensionsInput" class="input input--mono" min="1" step="1" placeholder="Provider default">
+                </div>
+              </div>
+            </div>
+
+            <div class="form-section">
+              <h3 class="form-section__title">Vector sink</h3>
+              <div class="field">
+                <label class="field__label">Destination</label>
+                <div class="segmented" id="sinkTargetControl" role="group" aria-label="Sink target">
+                  <button type="button" class="segmented__btn is-active" data-value="none">Embed only</button>
+                  <button type="button" class="segmented__btn" data-value="sqlite">SQLite</button>
+                  <button type="button" class="segmented__btn" data-value="qdrant">Qdrant</button>
+                </div>
+              </div>
+
+              <div id="sqliteFields" class="form-grid" hidden>
+                <div class="field field--span-2">
+                  <label class="field__label" for="sqlitePathInput">Database path</label>
+                  <input type="text" id="sqlitePathInput" class="input input--mono" value="md2rag.db">
+                </div>
+              </div>
+
+              <div id="qdrantFields" class="form-grid" hidden>
+                <div class="field field--span-2">
+                  <label class="field__label" for="qdrantUrlInput">Qdrant URL</label>
+                  <input type="url" id="qdrantUrlInput" class="input input--mono" value="http://localhost:6333">
+                </div>
+                <div class="field">
+                  <label class="field__label" for="qdrantCollectionInput">Collection</label>
+                  <input type="text" id="qdrantCollectionInput" class="input input--mono" value="md2rag">
+                </div>
+                <div class="field">
+                  <label class="field__label" for="qdrantDistanceSelect">Distance</label>
+                  <select id="qdrantDistanceSelect" class="select">
+                    <option value="cosine">cosine</option>
+                    <option value="dot">dot</option>
+                    <option value="euclid">euclid</option>
+                    <option value="manhattan">manhattan</option>
+                  </select>
+                </div>
+                <div class="field field--span-2">
+                  <label class="field__label" for="qdrantApiKeyInput">Qdrant API key</label>
+                  <input type="password" id="qdrantApiKeyInput" class="input input--mono" autocomplete="off" placeholder="Optional — session only">
+                </div>
+                <div class="field field--span-2">
+                  <label class="check">
+                    <input type="checkbox" id="qdrantCreateCollectionInput" checked>
+                    <span>Create collection if missing</span>
+                  </label>
+                </div>
+              </div>
+
+              <div id="sinkCommonFields" class="field" hidden>
+                <label class="check">
+                  <input type="checkbox" id="sinkUseOriginalInput">
+                  <span>Store original Markdown text in sink payload</span>
+                </label>
+              </div>
+            </div>
+          </form>
+
+          <div id="pipelineResultBanner" class="banner" role="status" hidden></div>
+          <pre id="pipelineResultJson" class="code-surface code-surface--compact" hidden></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Working ⌘K Command Palette -->
+  <div class="modal-backdrop" id="cmdkModal" role="dialog" aria-modal="true" aria-labelledby="cmdkTitle" hidden>
+    <div class="cmdk-dialog">
+      <div class="cmdk-dialog__head">
+        <span class="sr-only" id="cmdkTitle">Command palette</span>
+        <input
+          type="text"
+          id="cmdkInput"
+          class="cmdk-dialog__input"
+          placeholder="Type a command, sample, preset, or view..."
+          autocomplete="off"
+          spellcheck="false"
+        >
+        <kbd class="kbd">Esc</kbd>
+      </div>
+      <div class="cmdk-dialog__list" id="cmdkList" role="listbox"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>
