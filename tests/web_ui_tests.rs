@@ -179,6 +179,7 @@ async fn static_assets_serve_exact_content_types_and_hallmark_cobalt_stamp() {
     let html = html_resp.text().await.unwrap();
     assert!(!html.is_empty());
     assert!(html.contains("id=\"cmdkModal\""));
+    assert!(html.contains("id=\"depthSummary\""));
 
     let css_resp = client
         .get(server.url("/styles.css"))
@@ -407,12 +408,193 @@ async fn chunk_endpoint_aligns_turkish_book_toc_with_clean_page_audit() {
     let with_toc: Value = with_toc_resp.json().await.unwrap();
 
     let update_report = &with_toc["page_update_report"];
-    assert!(update_report["matched_chunks"].as_u64().unwrap() >= 5);
+    assert_eq!(update_report["matched_chunks"].as_u64(), Some(9));
+    assert_eq!(update_report["preserved_chunks"].as_u64(), Some(1));
     assert_eq!(update_report["unmatched_chunks"].as_u64(), Some(0));
 
     let audit_report = &with_toc["page_audit_report"];
     assert_eq!(audit_report["issue_count"].as_u64(), Some(0));
     assert!(audit_report["issues"].as_array().unwrap().is_empty());
+
+    assert_eq!(with_toc["stats"]["max_heading_level"].as_u64(), Some(4));
+    assert_eq!(
+        with_toc["stats"]["heading_counts"],
+        json!({ "h1": 2, "h2": 4, "h3": 2, "h4": 2 })
+    );
+
+    // 3) With toc_overwrite = true: 100% of chunks matched from TOC and 0 audit issues.
+    let overwrite_toc: Value = client
+        .post(server.url("/api/chunk"))
+        .json(&json!({
+            "markdown": turkish["markdown"].as_str().unwrap(),
+            "source": "turkish_book.md",
+            "config": Config::default(),
+            "toc_json": turkish["toc_json"].as_str().unwrap(),
+            "toc_locale": "tr",
+            "toc_overwrite": true
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let total = overwrite_toc["page_update_report"]["total_chunks"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(total, 10);
+    assert_eq!(
+        overwrite_toc["page_update_report"]["matched_chunks"].as_u64(),
+        Some(total)
+    );
+    assert_eq!(
+        overwrite_toc["page_update_report"]["unmatched_chunks"].as_u64(),
+        Some(0)
+    );
+    assert_eq!(
+        overwrite_toc["page_audit_report"]["issue_count"].as_u64(),
+        Some(0)
+    );
+}
+
+#[tokio::test]
+async fn chunk_endpoint_reports_accurate_heading_counts_excluding_code_and_blockquotes() {
+    let server = TestServer::start(Config::default()).await;
+    let client = reqwest::Client::new();
+
+    let markdown = r#"---
+title: Heading Stats Verification
+---
+
+# Top Heading
+
+Intro paragraph.
+
+```bash
+# Not an H1 comment
+### Not an H3 comment
+```
+
+> ## Not an H2 inside blockquote
+>
+> > ##### Not an H5 nested blockquote
+
+- ###### Not an H6 inside list item
+
+## First Section
+
+Body text.
+
+#### Deep Detail
+
+Nested details.
+
+## Second Section
+
+Closing text.
+"#;
+
+    let resp = client
+        .post(server.url("/api/chunk"))
+        .json(&json!({
+            "markdown": markdown,
+            "source": "headings.md",
+            "config": Config::default()
+        }))
+        .send()
+        .await
+        .expect("POST /api/chunk");
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let body: Value = resp.json().await.expect("parse chunk response");
+    assert_eq!(body["stats"]["max_heading_level"].as_u64(), Some(4));
+    assert_eq!(
+        body["stats"]["heading_counts"],
+        json!({ "h1": 1, "h2": 2, "h4": 1 })
+    );
+
+    // Document with no headings reports empty counts and max_heading_level == 0.
+    let no_headings: Value = client
+        .post(server.url("/api/chunk"))
+        .json(&json!({
+            "markdown": "Just plain prose without any headings.\n\n```python\n# comment\n```\n",
+            "source": "plain.md",
+            "config": Config::default()
+        }))
+        .send()
+        .await
+        .expect("POST /api/chunk plain")
+        .json()
+        .await
+        .expect("parse plain response");
+    assert_eq!(no_headings["stats"]["max_heading_level"].as_u64(), Some(0));
+    assert_eq!(no_headings["stats"]["heading_counts"], json!({}));
+}
+
+#[tokio::test]
+async fn turkish_book_depth_progression_yields_strictly_increasing_chunks_and_clean_audit() {
+    let server = TestServer::start(Config::default()).await;
+    let client = reqwest::Client::new();
+
+    let defaults: Value = client
+        .get(server.url("/api/defaults"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let turkish = defaults["samples"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == "turkish_book")
+        .expect("turkish_book sample");
+
+    let md = turkish["markdown"].as_str().unwrap();
+    let toc = turkish["toc_json"].as_str().unwrap();
+
+    let mut counts = Vec::new();
+    for depth in 1..=4u8 {
+        let mut cfg = Config::default();
+        cfg.chunk.depth = depth;
+
+        let resp = client
+            .post(server.url("/api/chunk"))
+            .json(&json!({
+                "markdown": md,
+                "source": "turkish_book.md",
+                "config": cfg,
+                "toc_json": toc,
+                "toc_locale": "tr"
+            }))
+            .send()
+            .await
+            .expect("POST /api/chunk depth progression");
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        let body: Value = resp.json().await.expect("parse depth response");
+        let chunk_count = body["stats"]["chunk_count"].as_u64().unwrap();
+        counts.push(chunk_count);
+
+        assert_eq!(body["stats"]["max_heading_level"].as_u64(), Some(4));
+        assert_eq!(
+            body["page_update_report"]["unmatched_chunks"].as_u64(),
+            Some(0),
+            "expected 0 unmatched chunks at depth {depth}"
+        );
+        assert_eq!(
+            body["page_audit_report"]["issue_count"].as_u64(),
+            Some(0),
+            "expected 0 audit issues at depth {depth}: {:?}",
+            body["page_audit_report"]["issues"]
+        );
+    }
+
+    assert!(
+        counts[0] < counts[1] && counts[1] < counts[2] && counts[2] < counts[3],
+        "expected strictly increasing chunk counts for depth 1..=4, got {counts:?}"
+    );
 }
 
 #[tokio::test]

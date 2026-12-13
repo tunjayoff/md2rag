@@ -10,7 +10,16 @@
     filterText: "",
     selectedChunkIdx: null,
     chunks: [],
-    stats: { chunk_count: 0, total_tokens: 0, total_chars: 0, min_tokens: 0, max_tokens: 0, avg_tokens: 0 },
+    stats: {
+      chunk_count: 0,
+      total_tokens: 0,
+      total_chars: 0,
+      min_tokens: 0,
+      max_tokens: 0,
+      avg_tokens: 0,
+      heading_counts: {},
+      max_heading_level: 0,
+    },
     pageUpdateReport: null,
     pageAuditReport: null,
     tomlConfig: "",
@@ -46,6 +55,7 @@
     editorDropZone: document.getElementById("editorDropZone"),
     dropHint: document.getElementById("dropHint"),
     depthControl: document.getElementById("depthControl"),
+    depthSummary: document.getElementById("depthSummary"),
     maxSizeInput: document.getElementById("maxSizeInput"),
     overlapInput: document.getElementById("overlapInput"),
     sizeUnitControl: document.getElementById("sizeUnitControl"),
@@ -289,6 +299,7 @@
       state.durationMs = data.duration_ms || 0;
 
       renderReadout();
+      renderDepthIndicator();
       renderDistribution();
       renderChunks();
       renderPageReports();
@@ -313,6 +324,63 @@
     els.statChunks.textContent = String(state.stats.chunk_count);
     els.statTokens.textContent = String(state.stats.total_tokens);
     els.statDuration.textContent = state.durationMs.toFixed(state.durationMs < 10 ? 1 : 0);
+  }
+
+  function renderDepthIndicator() {
+    const counts = (state.stats && state.stats.heading_counts) || {};
+    const maxLevel = Number((state.stats && state.stats.max_heading_level) || 0);
+
+    els.depthControl.querySelectorAll("[data-depth]").forEach((btn) => {
+      const depth = Number(btn.getAttribute("data-depth"));
+      const count = Number(counts[`h${depth}`] || 0);
+      const isUnused = depth > maxLevel;
+      btn.classList.toggle("is-unused", isUnused);
+      if (count > 0) {
+        const noun = count === 1 ? "heading" : "headings";
+        btn.title = `H${depth}: ${count} ${noun} in document`;
+      } else if (isUnused) {
+        btn.title = `H${depth}: 0 in document (still applies to config)`;
+      } else {
+        btn.title = `H${depth}: 0 in document`;
+      }
+    });
+
+    els.depthSummary.innerHTML = "";
+    const present = [];
+    for (let level = 1; level <= 6; level += 1) {
+      const count = Number(counts[`h${level}`] || 0);
+      if (count > 0) {
+        present.push({ level, count });
+      }
+    }
+
+    if (!present.length) {
+      const empty = document.createElement("span");
+      empty.className = "depth-summary__empty";
+      empty.textContent = "No headings in document";
+      els.depthSummary.appendChild(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    present.forEach(({ level, count }) => {
+      const item = document.createElement("span");
+      item.className = "depth-summary__item";
+
+      const lvl = document.createElement("span");
+      lvl.className = "depth-summary__lvl";
+      lvl.textContent = `H${level}`;
+
+      const val = document.createElement("span");
+      val.className = "depth-summary__count";
+      val.textContent = String(count);
+
+      item.appendChild(lvl);
+      item.appendChild(document.createTextNode(" "));
+      item.appendChild(val);
+      frag.appendChild(item);
+    });
+    els.depthSummary.appendChild(frag);
   }
 
   function renderDistribution() {

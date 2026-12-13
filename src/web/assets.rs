@@ -97,6 +97,10 @@ const TURKISH_BOOK_MD: &str = r#"# I. İMAN ESASLARI
 
 Kur'ân-ı Kerîm ayetlerinde iman, sadece zihinsel bir onay değil aynı zamanda salih amelle desteklenen canlı bir bilinç hâli olarak ele alınır. İslâm literatüründe bu bütünlük, itikadî ilkelerin günlük hayata yansıması bakımından temel ölçüt sayılır.
 
+### 1. İman ve Salih Amel Bütünlüğü
+
+Ayetlerde iman edenlerin salih amellerle birlikte anılması, inancın ahlakî davranışa dönüşmesi gerektiğini gösterir. İtikat ile amel arasındaki bu bağ, Müslümanın hem bireysel tutarlılığını hem de toplumsal sorumluluğunu pekiştirir.
+
 # II. İBADETLER
 
 İbadet, kulun yaratıcıya karşı saygı, şükür ve bağlılığını belirlenmiş usuller çerçevesinde yerine getirmesidir. İslâm hukukunda ibadetler hem bireysel disiplini hem de toplumsal dayanışmayı güçlendiren düzenli uygulamalardır.
@@ -107,18 +111,34 @@ Kur'ân-ı Kerîm ayetlerinde iman, sadece zihinsel bir onay değil aynı zamand
 
 ## b) Namazın Şartları ve İbadet Bilinci
 
+Namaz, belirli rükünler ve şartlar çerçevesinde eda edilen temel bir kulluk görevidir. Düzenli eda edilen ibadetler, zaman yönetimini ve içsel dinginliği doğrudan destekler.
+
+### 1. Dışındaki Şartlar (Hazırlık)
+
+Namaza başlamadan önce yerine getirilmesi gereken hazırlık şartları hadesten taharet, necasetten taharet, setr-i avret, istikbal-i kıble, vakit ve niyet olarak altı başlıkta toplanır. Bu şartların tamamı namazın sıhhati için gereklidir.
+
+#### Hadesten Taharet
+
+Hadesten taharet, abdestsizlik veya gusül gerektiren hükmî kirlilik hâlinden su ile yahut su bulunmadığında teyemmüm ile arınmayı ifade eder. Bu hazırlık, ibadete bilinçli ve düzenli bir geçiş sağlar.
+
+#### Necasetten Taharet
+
 <!-- page: 12 -->
 
-Namazın dışındaki hazırlık şartları hadesten taharet, necasetten taharet, setr-i avret, istikbal-i kıble, vakit ve niyet olarak sıralanır. Düzenli eda edilen ibadetler, zaman yönetimini ve içsel dinginliği doğrudan destekler.
+Necasetten taharet, namaz kılacak kimsenin bedeninde, elbisesinde ve namaz kılacağı yerde dinen temiz sayılmayan maddelerin giderilmesidir. Maddi temizlik, ibadet mekânına ve vakte duyulan özenin somut göstergesidir.
 "#;
 
 const TURKISH_BOOK_TOC_JSON: &str = r#"[
-  { "title": "I. İMAN ESASLARI", "page": 5 },
-  { "title": "a) Tanımı ve Hükmü", "page": 6 },
-  { "title": "b) Kur'ân-ı Kerîm ve İslâm Kaynakları", "page": 8 },
-  { "title": "II. İBADETLER", "page": 10 },
-  { "title": "a) Tanımı ve Hükmü", "page": 11 },
-  { "title": "b) Namazın Şartları ve İbadet Bilinci", "page": 12 }
+  { "title": "I. İMAN ESASLARI", "page": 3 },
+  { "title": "a) Tanımı ve Hükmü", "page": 4 },
+  { "title": "b) Kur'ân-ı Kerîm ve İslâm Kaynakları", "page": 5 },
+  { "title": "1. İman ve Salih Amel Bütünlüğü", "page": 6 },
+  { "title": "II. İBADETLER", "page": 7 },
+  { "title": "a) Tanımı ve Hükmü", "page": 8 },
+  { "title": "b) Namazın Şartları ve İbadet Bilinci", "page": 9 },
+  { "title": "1. Dışındaki Şartlar (Hazırlık)", "page": 10 },
+  { "title": "Hadesten Taharet", "page": 11 },
+  { "title": "Necasetten Taharet", "page": 12 }
 ]"#;
 
 const DIRTY_WEB_README_MD: &str = r#"<div align="center">
@@ -174,7 +194,7 @@ pub fn builtin_samples() -> Vec<SampleDoc> {
             id: "turkish_book",
             label: "Turkish Book",
             filename: "turkish_book.md",
-            description: "Turkish book excerpt with repeated subheadings, diacritics, inline page marker, and sample TOC.",
+            description: "Turkish book excerpt (H1-H4) with repeated subheadings, diacritics, inline page marker, and sample TOC.",
             markdown: TURKISH_BOOK_MD,
             toc_json: Some(TURKISH_BOOK_TOC_JSON),
             default_locale: Locale::Tr,

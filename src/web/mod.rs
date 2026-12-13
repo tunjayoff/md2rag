@@ -1,5 +1,6 @@
 pub mod assets;
 
+use std::collections::BTreeMap;
 use std::process::Command as ProcessCommand;
 use std::sync::Arc;
 use std::time::Instant;
@@ -16,6 +17,7 @@ use tokio::net::TcpListener;
 use crate::chunker::chunk_markdown;
 use crate::config::{
     resolve_env_secret, Config, EmbedConfig, Locale, OutputFormat, SinkConfig, SinkTarget,
+    VALID_HEADING_KEYS,
 };
 use crate::embed::EmbeddingClient;
 use crate::error::{Md2RagError, Result};
@@ -25,6 +27,7 @@ use crate::pages::{
     audit_chunk_pages, parse_toc_str, update_chunk_pages, PageAuditOptions, PageAuditReport,
     PageUpdateOptions, PageUpdateReport,
 };
+use crate::parser::{parse_document, ParsedHeading};
 use crate::sink::{format_chunks, QdrantSink, SqliteSink, VectorSink};
 use assets::{builtin_samples, SampleDoc, APP_JS, INDEX_HTML, STYLES_CSS};
 
@@ -82,6 +85,10 @@ pub struct ChunkStats {
     pub min_tokens: usize,
     pub max_tokens: usize,
     pub avg_tokens: f64,
+    #[serde(default)]
+    pub heading_counts: BTreeMap<String, usize>,
+    #[serde(default)]
+    pub max_heading_level: u8,
 }
 
 /// Response payload returned by `POST /api/chunk`.
@@ -302,6 +309,8 @@ async fn handle_chunk(
     };
 
     let started = Instant::now();
+    let parsed = parse_document(&req.markdown)?;
+    let (heading_counts, max_heading_level) = compute_heading_stats(&parsed.headings);
     let mut chunks = chunk_markdown(&req.markdown, &source, &req.config)?;
 
     let page_update_report =
@@ -331,7 +340,7 @@ async fn handle_chunk(
         None
     };
 
-    let stats = compute_chunk_stats(&chunks);
+    let stats = compute_chunk_stats(&chunks, heading_counts, max_heading_level);
     let toml_config = serialize_config_toml(&req.config)?;
     let duration_ms = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 
@@ -421,7 +430,25 @@ fn serialize_config_toml(config: &Config) -> Result<String> {
     })
 }
 
-fn compute_chunk_stats(chunks: &[Chunk]) -> ChunkStats {
+fn compute_heading_stats(headings: &[ParsedHeading]) -> (BTreeMap<String, usize>, u8) {
+    let mut heading_counts = BTreeMap::new();
+    let mut max_heading_level = 0u8;
+
+    for heading in headings {
+        let level = heading.level.clamp(1, 6);
+        let key = VALID_HEADING_KEYS[usize::from(level - 1)].to_string();
+        *heading_counts.entry(key).or_insert(0) += 1;
+        max_heading_level = max_heading_level.max(level);
+    }
+
+    (heading_counts, max_heading_level)
+}
+
+fn compute_chunk_stats(
+    chunks: &[Chunk],
+    heading_counts: BTreeMap<String, usize>,
+    max_heading_level: u8,
+) -> ChunkStats {
     if chunks.is_empty() {
         return ChunkStats {
             chunk_count: 0,
@@ -430,6 +457,8 @@ fn compute_chunk_stats(chunks: &[Chunk]) -> ChunkStats {
             min_tokens: 0,
             max_tokens: 0,
             avg_tokens: 0.0,
+            heading_counts,
+            max_heading_level,
         };
     }
 
@@ -454,5 +483,7 @@ fn compute_chunk_stats(chunks: &[Chunk]) -> ChunkStats {
         min_tokens,
         max_tokens,
         avg_tokens,
+        heading_counts,
+        max_heading_level,
     }
 }

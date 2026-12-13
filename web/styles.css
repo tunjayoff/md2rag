@@ -605,6 +605,45 @@ textarea {
   color: var(--color-accent);
 }
 
+.segmented__btn.is-unused:not(.is-active) {
+  color: var(--color-ink-3);
+}
+
+.segmented__btn.is-unused:not(.is-active):hover {
+  color: var(--color-ink-2);
+  background-color: var(--color-paper-2);
+}
+
+.depth-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  min-height: 16px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-ink-3);
+}
+
+.depth-summary__item {
+  white-space: nowrap;
+}
+
+.depth-summary__lvl {
+  color: var(--color-ink-3);
+}
+
+.depth-summary__count {
+  color: var(--color-ink-2);
+  font-weight: 500;
+}
+
+.depth-summary__empty {
+  color: var(--color-ink-3);
+}
+
 /* Checkboxes */
 .check-grid {
   display: grid;
