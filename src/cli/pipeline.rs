@@ -192,6 +192,10 @@ pub struct RunArgs {
     #[arg(long, value_enum)]
     pub images: Option<ElementPolicy>,
 
+    /// Policy for raw HTML blocks and inline HTML tags.
+    #[arg(long, value_enum)]
+    pub html: Option<ElementPolicy>,
+
     /// Context template wrapping chunk text (must contain '{text}').
     #[arg(long)]
     pub context_template: Option<String>,
@@ -379,6 +383,7 @@ pub fn run_pipeline(config_path: Option<&Path>, args: RunArgs) -> Result<()> {
         tables: args.tables,
         links: args.links,
         images: args.images,
+        html: args.html,
         context_template: args.context_template,
         heading_separator: args.heading_separator,
         normalize: args.normalize.then_some(true),

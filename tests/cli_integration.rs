@@ -198,7 +198,11 @@ fn cli_chunk_directory_and_stdin_pipe() {
 #[test]
 fn cli_config_precedence_and_fail_closed_errors() {
     let dir = TempDir::new().unwrap();
-    std::fs::write(dir.path().join("sample.md"), "# H1\n## H2\n### H3\nBody.\n").unwrap();
+    std::fs::write(
+        dir.path().join("sample.md"),
+        "# H1\nBody 1.\n## H2\nBody 2.\n### H3\nBody 3.\n",
+    )
+    .unwrap();
     std::fs::write(dir.path().join("md2rag.toml"), "[chunk]\ndepth = 1\n").unwrap();
 
     // Auto-loaded md2rag.toml uses depth = 1 -> 1 chunk

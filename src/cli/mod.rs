@@ -165,6 +165,10 @@ pub struct ChunkArgs {
     #[arg(long, value_enum)]
     pub images: Option<ElementPolicy>,
 
+    /// Policy for raw HTML blocks and inline HTML tags.
+    #[arg(long, value_enum)]
+    pub html: Option<ElementPolicy>,
+
     /// Context template wrapping chunk text (must contain '{text}').
     #[arg(long)]
     pub context_template: Option<String>,
@@ -274,6 +278,7 @@ fn run_chunk(config_path: Option<&std::path::Path>, args: ChunkArgs) -> Result<(
         tables: args.tables,
         links: args.links,
         images: args.images,
+        html: args.html,
         context_template: args.context_template,
         heading_separator: args.heading_separator,
         normalize: args.normalize.then_some(true),

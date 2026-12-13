@@ -17,12 +17,30 @@ pub struct TemplateContext<'a> {
 
 /// Transforms a raw Markdown slice into clean embedding-ready text according to `config`.
 ///
-/// Applies element policies (`code_blocks`, `tables`, `links`, `images`), strips inline
-/// `<!-- page: N -->` directives, and runs optional normalization when `config.normalize.enabled`
-/// is true. Context template wrapping is applied separately via [`render_context_template`] after
-/// sub-chunking so each sub-chunk gets its own contextual header.
+/// Applies element policies (`code_blocks`, `tables`, `links`, `images`, `html`), strips inline
+/// `<!-- page: N -->` directives and (when `links != Keep`) link reference definitions, and runs
+/// optional normalization when `config.normalize.enabled` is true. Context template wrapping is
+/// applied separately via [`render_context_template`] after sub-chunking so each sub-chunk gets
+/// its own contextual header.
 pub fn transform_markdown(raw_md: &str, config: &TransformConfig) -> String {
-    let after_policies = apply_element_policies(raw_md, config);
+    let plan = plan_element_policies(raw_md, config);
+    transform_slice_with_plan(raw_md, 0..raw_md.len(), &plan, config)
+}
+
+/// Precomputed document-wide policy replacements for single-pass, cross-section Markdown transforms.
+#[derive(Debug, Default)]
+pub(crate) struct PolicyPlan {
+    replacements: Vec<SpanReplacement>,
+}
+
+/// Transforms a byte sub-slice of `full_body` using a precomputed document-wide [`PolicyPlan`].
+pub(crate) fn transform_slice_with_plan(
+    full_body: &str,
+    slice_range: Range<usize>,
+    plan: &PolicyPlan,
+    config: &TransformConfig,
+) -> String {
+    let after_policies = apply_plan_to_slice(full_body, slice_range, &plan.replacements);
 
     if config.normalize.enabled {
         normalize_text(&after_policies, &config.normalize)
@@ -98,6 +116,7 @@ enum CaptureMode {
     Strip {
         kind: ElementKind,
         start: usize,
+        depth: usize,
     },
     FlattenCode {
         start: usize,
@@ -129,22 +148,61 @@ impl CaptureMode {
     }
 }
 
-/// Rewrites `code_blocks`, `tables`, `links`, `images`, and `<!-- page: N -->` markers
-/// using `pulldown-cmark` byte offsets.
-fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
+/// Computes all policy span replacements (`code_blocks`, `tables`, `links`, `images`, `html`,
+/// link reference definitions, and `<!-- page: N -->` markers) once over a full document body.
+///
+/// Running `pulldown-cmark` over the full body ensures cross-section reference-style links
+/// resolve accurately and link reference definitions outside code blocks are cleanly stripped
+/// whenever `config.links != ElementPolicy::Keep`.
+pub(crate) fn plan_element_policies(raw_md: &str, config: &TransformConfig) -> PolicyPlan {
     let mut replacements: Vec<SpanReplacement> = Vec::new();
     let mut active: Option<CaptureMode> = None;
+    let mut code_block_ranges: Vec<Range<usize>> = Vec::new();
+    let mut active_code_block_start: Option<usize> = None;
+    let mut in_html_block = false;
+    let mut active_html_ranges: Vec<Range<usize>> = Vec::new();
 
-    for (event, range) in Parser::new_ext(raw_md, markdown_options()).into_offset_iter() {
+    let parser = Parser::new_ext(raw_md, markdown_options());
+    let refdef_spans: Vec<Range<usize>> = if config.links != ElementPolicy::Keep {
+        parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, def)| def.span.clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    for (event, range) in parser.into_offset_iter() {
+        // Track all code block spans regardless of code_blocks policy so reference-definition
+        // stripping can never touch content inside fenced or indented code blocks.
+        match &event {
+            Event::Start(Tag::CodeBlock(_)) => {
+                active_code_block_start = Some(range.start);
+            }
+            Event::End(TagEnd::CodeBlock) => {
+                if let Some(cb_start) = active_code_block_start.take() {
+                    code_block_ranges.push(cb_start..range.end);
+                }
+            }
+            _ => {}
+        }
+
         if let Some(ref mut mode) = active {
             match mode {
-                CaptureMode::Strip { kind, start } => {
-                    if is_matching_end(&event, *kind) {
-                        replacements.push(SpanReplacement {
-                            span: *start..range.end,
-                            replacement: String::new(),
-                        });
-                        active = None;
+                CaptureMode::Strip { kind, start, depth } => {
+                    if is_matching_start(&event, *kind) {
+                        *depth += 1;
+                    } else if is_matching_end(&event, *kind) {
+                        if *depth > 0 {
+                            *depth -= 1;
+                        } else {
+                            replacements.push(SpanReplacement {
+                                span: *start..range.end,
+                                replacement: String::new(),
+                            });
+                            active = None;
+                        }
                     }
                 }
                 CaptureMode::FlattenCode { start, buf } => match event {
@@ -212,7 +270,17 @@ fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
                     Event::Text(text) | Event::Code(text)
                         if *in_cell && *nested_skip_depth == 0 =>
                     {
-                        current_cell.push_str(&text);
+                        if config.html == ElementPolicy::Flatten {
+                            current_cell.push_str(&text.replace('\u{00a0}', " "));
+                        } else {
+                            current_cell.push_str(&text);
+                        }
+                    }
+                    Event::InlineHtml(html) if *in_cell && *nested_skip_depth == 0 => {
+                        if config.html == ElementPolicy::Flatten {
+                            let flattened = flatten_html(&html);
+                            current_cell.push_str(&flattened);
+                        }
                     }
                     Event::SoftBreak | Event::HardBreak if *in_cell && *nested_skip_depth == 0 => {
                         current_cell.push(' ');
@@ -268,7 +336,17 @@ fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
                                 }
                             }
                             Event::Text(text) | Event::Code(text) if *nested_skip_depth == 0 => {
-                                buf.push_str(&text);
+                                if config.html == ElementPolicy::Flatten {
+                                    buf.push_str(&text.replace('\u{00a0}', " "));
+                                } else {
+                                    buf.push_str(&text);
+                                }
+                            }
+                            Event::InlineHtml(html) if *nested_skip_depth == 0 => {
+                                if config.html == ElementPolicy::Flatten {
+                                    let flattened = flatten_html(&html);
+                                    buf.push_str(&flattened);
+                                }
                             }
                             Event::SoftBreak | Event::HardBreak if *nested_skip_depth == 0 => {
                                 buf.push(' ');
@@ -288,6 +366,7 @@ fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
                     active = Some(CaptureMode::Strip {
                         kind: ElementKind::CodeBlock,
                         start: range.start,
+                        depth: 0,
                     });
                 }
                 ElementPolicy::Flatten => {
@@ -303,6 +382,7 @@ fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
                     active = Some(CaptureMode::Strip {
                         kind: ElementKind::Table,
                         start: range.start,
+                        depth: 0,
                     });
                 }
                 ElementPolicy::Flatten => {
@@ -322,6 +402,7 @@ fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
                     active = Some(CaptureMode::Strip {
                         kind: ElementKind::Link,
                         start: range.start,
+                        depth: 0,
                     });
                 }
                 ElementPolicy::Flatten => {
@@ -339,6 +420,7 @@ fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
                     active = Some(CaptureMode::Strip {
                         kind: ElementKind::Image,
                         start: range.start,
+                        depth: 0,
                     });
                 }
                 ElementPolicy::Flatten => {
@@ -350,18 +432,57 @@ fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
                     });
                 }
             },
-            Event::Html(html) | Event::InlineHtml(html) => {
-                let mut markers = Vec::new();
-                extract_page_markers_from_html(&html, range.start, &mut markers);
-                for marker in markers {
-                    replacements.push(SpanReplacement {
-                        span: marker.span_start..marker.span_end,
-                        replacement: String::new(),
-                    });
+            Event::Start(Tag::HtmlBlock) => {
+                in_html_block = true;
+                active_html_ranges.clear();
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                for html_range in active_html_ranges.drain(..) {
+                    push_html_replacements(raw_md, html_range, config.html, &mut replacements);
+                }
+                in_html_block = false;
+            }
+            Event::Html(_) => {
+                if in_html_block {
+                    if let Some(last) = active_html_ranges.last_mut() {
+                        if last.end == range.start {
+                            last.end = range.end;
+                        } else {
+                            active_html_ranges.push(range);
+                        }
+                    } else {
+                        active_html_ranges.push(range);
+                    }
+                } else {
+                    push_html_replacements(raw_md, range, config.html, &mut replacements);
+                }
+            }
+            Event::InlineHtml(_) => {
+                push_html_replacements(raw_md, range, config.html, &mut replacements);
+            }
+            Event::Text(_) if config.html == ElementPolicy::Flatten => {
+                if let Some(raw_slice) = raw_md.get(range.clone()) {
+                    if raw_slice.starts_with('&')
+                        && raw_slice.ends_with(';')
+                        && raw_slice.len() >= 3
+                    {
+                        let decoded = decode_html_entities(raw_slice);
+                        if decoded != raw_slice {
+                            replacements.push(SpanReplacement {
+                                span: range,
+                                replacement: decoded,
+                            });
+                        }
+                    }
                 }
             }
             _ => {}
         }
+    }
+
+    // Flush any unclosed HTML block ranges defensively.
+    for html_range in active_html_ranges.drain(..) {
+        push_html_replacements(raw_md, html_range, config.html, &mut replacements);
     }
 
     // Defensive close if input ended abruptly without a closing event.
@@ -369,7 +490,32 @@ fn apply_element_policies(raw_md: &str, config: &TransformConfig) -> String {
         let _ = mode.kind();
     }
 
-    apply_span_replacements(raw_md, replacements)
+    // Strip CommonMark link reference definitions outside code blocks when links != Keep.
+    for ref_span in refdef_spans {
+        let overlaps_code = code_block_ranges
+            .iter()
+            .any(|cb| ref_span.start < cb.end && cb.start < ref_span.end);
+        if !overlaps_code {
+            let expanded = expand_refdef_span(raw_md, ref_span);
+            replacements.push(SpanReplacement {
+                span: expanded,
+                replacement: String::new(),
+            });
+        }
+    }
+
+    replacements.sort_by_key(|r| (r.span.start, r.span.end));
+    PolicyPlan { replacements }
+}
+
+fn is_matching_start(event: &Event<'_>, kind: ElementKind) -> bool {
+    matches!(
+        (event, kind),
+        (Event::Start(Tag::CodeBlock(_)), ElementKind::CodeBlock)
+            | (Event::Start(Tag::Table(_)), ElementKind::Table)
+            | (Event::Start(Tag::Link { .. }), ElementKind::Link)
+            | (Event::Start(Tag::Image { .. }), ElementKind::Image)
+    )
 }
 
 fn is_matching_end(event: &Event<'_>, kind: ElementKind) -> bool {
@@ -382,26 +528,397 @@ fn is_matching_end(event: &Event<'_>, kind: ElementKind) -> bool {
     )
 }
 
+/// Expands a link reference definition span to consume its full line(s) when the definition
+/// occupies whole lines (with optional leading/trailing spaces or tabs and a single line ending).
+fn expand_refdef_span(source: &str, span: Range<usize>) -> Range<usize> {
+    let bytes = source.as_bytes();
+    let line_start = source[..span.start].rfind('\n').map_or(0, |idx| idx + 1);
+    let leading_only_ws = bytes[line_start..span.start]
+        .iter()
+        .all(|&b| b == b' ' || b == b'\t');
+
+    let mut end = span.end;
+    while end < bytes.len() && (bytes[end] == b' ' || bytes[end] == b'\t') {
+        end += 1;
+    }
+
+    let trailing_at_eol = end == bytes.len()
+        || bytes[end] == b'\n'
+        || (bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n'));
+
+    if leading_only_ws && trailing_at_eol {
+        if end < bytes.len() {
+            if bytes[end] == b'\r' && bytes.get(end + 1) == Some(&b'\n') {
+                end += 2;
+            } else if bytes[end] == b'\n' {
+                end += 1;
+            }
+        }
+        line_start..end
+    } else {
+        span
+    }
+}
+
+/// Emits policy replacements for an HTML block or inline HTML span while splitting around any
+/// `<!-- page: N -->` markers so page markers are always stripped cleanly and never crossed by
+/// a larger HTML replacement span.
+fn push_html_replacements(
+    raw_md: &str,
+    html_range: Range<usize>,
+    policy: ElementPolicy,
+    replacements: &mut Vec<SpanReplacement>,
+) {
+    let Some(slice) = raw_md.get(html_range.clone()) else {
+        return;
+    };
+
+    let mut markers = Vec::new();
+    extract_page_markers_from_html(slice, html_range.start, &mut markers);
+
+    if markers.is_empty() {
+        push_plain_html_segment(raw_md, html_range, policy, replacements);
+        return;
+    }
+
+    let mut cursor = html_range.start;
+    for marker in markers {
+        if marker.span_start > cursor {
+            push_plain_html_segment(raw_md, cursor..marker.span_start, policy, replacements);
+        }
+        replacements.push(SpanReplacement {
+            span: marker.span_start..marker.span_end,
+            replacement: String::new(),
+        });
+        cursor = marker.span_end;
+    }
+
+    if cursor < html_range.end {
+        push_plain_html_segment(raw_md, cursor..html_range.end, policy, replacements);
+    }
+}
+
+fn push_plain_html_segment(
+    raw_md: &str,
+    span: Range<usize>,
+    policy: ElementPolicy,
+    replacements: &mut Vec<SpanReplacement>,
+) {
+    match policy {
+        ElementPolicy::Keep => {}
+        ElementPolicy::Strip => {
+            replacements.push(SpanReplacement {
+                span,
+                replacement: String::new(),
+            });
+        }
+        ElementPolicy::Flatten => {
+            if let Some(slice) = raw_md.get(span.clone()) {
+                replacements.push(SpanReplacement {
+                    span,
+                    replacement: flatten_html(slice),
+                });
+            }
+        }
+    }
+}
+
+/// Strips HTML comments and tags, replaces block/break tags with newline or space separation,
+/// and decodes common named and numeric HTML entities.
+fn flatten_html(raw_html: &str) -> String {
+    let bytes = raw_html.as_bytes();
+    let mut out = String::with_capacity(raw_html.len());
+    let mut cursor = 0usize;
+    let mut text_start = 0usize;
+    let mut skip_leading_hspace = false;
+
+    while cursor < bytes.len() {
+        if bytes[cursor] == b'<' {
+            // HTML comment: <!-- ... -->
+            if raw_html[cursor..].starts_with("<!--") {
+                flush_html_text(
+                    &raw_html[text_start..cursor],
+                    &mut out,
+                    &mut skip_leading_hspace,
+                );
+                if let Some(rel_end) = raw_html[cursor + 4..].find("-->") {
+                    cursor = cursor + 4 + rel_end + 3;
+                } else {
+                    cursor = bytes.len();
+                }
+                text_start = cursor;
+                continue;
+            }
+
+            // HTML tag: <tag ...> or </tag> or <!DOCTYPE ...> or <?...?>
+            if let Some(tag_end) = find_html_tag_end(raw_html, cursor) {
+                flush_html_text(
+                    &raw_html[text_start..cursor],
+                    &mut out,
+                    &mut skip_leading_hspace,
+                );
+                let tag_slice = &raw_html[cursor..tag_end];
+                match classify_html_tag(tag_slice) {
+                    HtmlTagSep::BlockBreak => {
+                        push_block_break(&mut out);
+                        skip_leading_hspace = true;
+                    }
+                    HtmlTagSep::InlineSpace => {
+                        if !out.is_empty() && !out.ends_with([' ', '\t', '\n']) {
+                            out.push(' ');
+                        }
+                    }
+                    HtmlTagSep::None => {}
+                }
+                cursor = tag_end;
+                text_start = cursor;
+                continue;
+            }
+        }
+        cursor += 1;
+    }
+
+    if text_start < bytes.len() {
+        flush_html_text(&raw_html[text_start..], &mut out, &mut skip_leading_hspace);
+    }
+
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HtmlTagSep {
+    BlockBreak,
+    InlineSpace,
+    None,
+}
+
+fn find_html_tag_end(input: &str, start: usize) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let next = *bytes.get(start + 1)?;
+    if !(next.is_ascii_alphabetic() || next == b'/' || next == b'!' || next == b'?') {
+        return None;
+    }
+
+    let mut i = start + 2;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'>' {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn classify_html_tag(tag: &str) -> HtmlTagSep {
+    let inner = tag
+        .strip_prefix('<')
+        .unwrap_or(tag)
+        .strip_suffix('>')
+        .unwrap_or(tag)
+        .trim_start();
+    let name_src = inner.strip_prefix('/').unwrap_or(inner);
+    let name_len = name_src
+        .bytes()
+        .take_while(|b| b.is_ascii_alphanumeric())
+        .count();
+    let name = &name_src[..name_len];
+
+    if name.eq_ignore_ascii_case("br")
+        || name.eq_ignore_ascii_case("p")
+        || name.eq_ignore_ascii_case("div")
+        || name.eq_ignore_ascii_case("h1")
+        || name.eq_ignore_ascii_case("h2")
+        || name.eq_ignore_ascii_case("h3")
+        || name.eq_ignore_ascii_case("h4")
+        || name.eq_ignore_ascii_case("h5")
+        || name.eq_ignore_ascii_case("h6")
+        || name.eq_ignore_ascii_case("li")
+        || name.eq_ignore_ascii_case("tr")
+        || name.eq_ignore_ascii_case("hr")
+        || name.eq_ignore_ascii_case("blockquote")
+        || name.eq_ignore_ascii_case("pre")
+        || name.eq_ignore_ascii_case("section")
+        || name.eq_ignore_ascii_case("article")
+        || name.eq_ignore_ascii_case("header")
+        || name.eq_ignore_ascii_case("footer")
+        || name.eq_ignore_ascii_case("nav")
+        || name.eq_ignore_ascii_case("aside")
+        || name.eq_ignore_ascii_case("main")
+        || name.eq_ignore_ascii_case("ul")
+        || name.eq_ignore_ascii_case("ol")
+        || name.eq_ignore_ascii_case("table")
+        || name.eq_ignore_ascii_case("thead")
+        || name.eq_ignore_ascii_case("tbody")
+        || name.eq_ignore_ascii_case("tfoot")
+        || name.eq_ignore_ascii_case("dt")
+        || name.eq_ignore_ascii_case("dd")
+    {
+        HtmlTagSep::BlockBreak
+    } else if name.eq_ignore_ascii_case("td") || name.eq_ignore_ascii_case("th") {
+        HtmlTagSep::InlineSpace
+    } else {
+        HtmlTagSep::None
+    }
+}
+
+fn push_block_break(out: &mut String) {
+    while out.ends_with([' ', '\t']) {
+        out.pop();
+    }
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+}
+
+fn flush_html_text(raw_chunk: &str, out: &mut String, skip_leading_hspace: &mut bool) {
+    if raw_chunk.is_empty() {
+        return;
+    }
+
+    let decoded = decode_html_entities(raw_chunk);
+    for ch in decoded.chars() {
+        if ch == '\r' {
+            continue;
+        }
+        if *skip_leading_hspace {
+            if ch == ' ' || ch == '\t' {
+                continue;
+            }
+            if ch == '\n' && out.ends_with('\n') {
+                continue;
+            }
+            *skip_leading_hspace = false;
+        }
+        out.push(ch);
+    }
+}
+
+/// Decodes common named HTML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&nbsp;`,
+/// typographic punctuation) plus decimal (`&#NNN;`) and hexadecimal (`&#xHHH;`) numeric entities.
+fn decode_html_entities(input: &str) -> String {
+    if !input.contains('&') {
+        return input.to_string();
+    }
+
+    let mut out = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+
+    while let Some(rel_amp) = input[cursor..].find('&') {
+        let amp_idx = cursor + rel_amp;
+        out.push_str(&input[cursor..amp_idx]);
+
+        let rest = &input[amp_idx + 1..];
+        if let Some(semi_rel) = rest.find(';') {
+            if semi_rel > 0 && semi_rel <= 12 {
+                let entity = &rest[..semi_rel];
+                if let Some(decoded) = decode_single_entity(entity) {
+                    out.push(decoded);
+                    cursor = amp_idx + 1 + semi_rel + 1;
+                    continue;
+                }
+            }
+        }
+
+        out.push('&');
+        cursor = amp_idx + 1;
+    }
+
+    out.push_str(&input[cursor..]);
+    out
+}
+
+fn decode_single_entity(entity: &str) -> Option<char> {
+    if let Some(num) = entity.strip_prefix('#') {
+        let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+            if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            u32::from_str_radix(hex, 16).ok()?
+        } else {
+            if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            num.parse::<u32>().ok()?
+        };
+        if code == 0 {
+            return None;
+        }
+        let ch = char::from_u32(code)?;
+        return Some(if ch == '\u{00a0}' { ' ' } else { ch });
+    }
+
+    match entity {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "nbsp" => Some(' '),
+        "mdash" => Some('—'),
+        "ndash" => Some('–'),
+        "hellip" => Some('…'),
+        "copy" => Some('©'),
+        "reg" => Some('®'),
+        "trade" => Some('™'),
+        "lsquo" => Some('‘'),
+        "rsquo" => Some('’'),
+        "ldquo" => Some('“'),
+        "rdquo" => Some('”'),
+        "laquo" => Some('«'),
+        "raquo" => Some('»'),
+        _ => None,
+    }
+}
+
+fn apply_plan_to_slice(
+    full_body: &str,
+    slice_range: Range<usize>,
+    replacements: &[SpanReplacement],
+) -> String {
+    if slice_range.start >= slice_range.end || slice_range.end > full_body.len() {
+        return String::new();
+    }
+    if replacements.is_empty() {
+        return full_body[slice_range].to_string();
+    }
+
+    let start_idx = replacements.partition_point(|r| r.span.end <= slice_range.start);
+    let mut out = String::with_capacity(slice_range.end - slice_range.start);
+    let mut cursor = slice_range.start;
+
+    for rep in &replacements[start_idx..] {
+        if rep.span.start >= slice_range.end {
+            break;
+        }
+        if rep.span.start < cursor
+            || rep.span.end > slice_range.end
+            || rep.span.start > rep.span.end
+        {
+            continue;
+        }
+        out.push_str(&full_body[cursor..rep.span.start]);
+        out.push_str(&rep.replacement);
+        cursor = rep.span.end;
+    }
+
+    out.push_str(&full_body[cursor..slice_range.end]);
+    out
+}
+
 fn apply_span_replacements(source: &str, mut replacements: Vec<SpanReplacement>) -> String {
     if replacements.is_empty() {
         return source.to_string();
     }
     replacements.sort_by_key(|r| (r.span.start, r.span.end));
-
-    let mut out = String::with_capacity(source.len());
-    let mut cursor = 0usize;
-
-    for rep in replacements {
-        if rep.span.start < cursor || rep.span.end > source.len() || rep.span.start > rep.span.end {
-            continue;
-        }
-        out.push_str(&source[cursor..rep.span.start]);
-        out.push_str(&rep.replacement);
-        cursor = rep.span.end;
-    }
-
-    out.push_str(&source[cursor..]);
-    out
+    apply_plan_to_slice(source, 0..source.len(), &replacements)
 }
 
 /// Applies the opt-in [`NormalizeConfig`] pipeline.

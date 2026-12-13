@@ -165,8 +165,25 @@ pub struct UploadReport {
 /// Computes a deterministic UUIDv5 for a chunk slot `(source, heading_path, chunk_index)`.
 ///
 /// Length-prefixed encoding prevents ambiguity between path segments containing delimiters.
+/// Equivalent to [`deterministic_chunk_id_with_occurrence`] with `occurrence == 0`.
 pub fn deterministic_chunk_id(source: &str, heading_path: &[String], chunk_index: usize) -> String {
-    let mut payload = Vec::with_capacity(source.len() + 32);
+    deterministic_chunk_id_with_occurrence(source, heading_path, 0, chunk_index)
+}
+
+/// Computes a deterministic UUIDv5 for a chunk slot `(source, heading_path, occurrence, chunk_index)`.
+///
+/// When `occurrence == 0`, the encoded payload is byte-for-byte identical to
+/// [`deterministic_chunk_id`]. When `occurrence > 0` (for duplicate sibling headings in the
+/// same document), a distinct trailing tag and length-disambiguated `occurrence` value are
+/// appended after `chunk_index`, making collisions with `occurrence == 0` or any other
+/// `occurrence` impossible.
+pub fn deterministic_chunk_id_with_occurrence(
+    source: &str,
+    heading_path: &[String],
+    occurrence: usize,
+    chunk_index: usize,
+) -> String {
+    let mut payload = Vec::with_capacity(source.len() + 48);
     payload.extend_from_slice(&(source.len() as u64).to_be_bytes());
     payload.extend_from_slice(source.as_bytes());
     payload.extend_from_slice(&(heading_path.len() as u64).to_be_bytes());
@@ -175,6 +192,10 @@ pub fn deterministic_chunk_id(source: &str, heading_path: &[String], chunk_index
         payload.extend_from_slice(segment.as_bytes());
     }
     payload.extend_from_slice(&(chunk_index as u64).to_be_bytes());
+    if occurrence > 0 {
+        payload.extend_from_slice(b"\x01occ");
+        payload.extend_from_slice(&(occurrence as u64).to_be_bytes());
+    }
 
     Uuid::new_v5(&CHUNK_ID_NAMESPACE, &payload).to_string()
 }
@@ -201,6 +222,15 @@ mod tests {
         assert_eq!(id1, id2);
         assert_ne!(id1, id3);
         assert_ne!(id1, id4);
+
+        // Occurrence 0 must match deterministic_chunk_id byte-for-byte; higher occurrences stay distinct.
+        let occ0 = deterministic_chunk_id_with_occurrence("doc.md", &path_a, 0, 0);
+        let occ1 = deterministic_chunk_id_with_occurrence("doc.md", &path_a, 1, 0);
+        let occ2 = deterministic_chunk_id_with_occurrence("doc.md", &path_a, 2, 0);
+        assert_eq!(occ0, id1);
+        assert_ne!(occ0, occ1);
+        assert_ne!(occ1, occ2);
+        assert_ne!(occ0, occ2);
     }
 
     #[test]

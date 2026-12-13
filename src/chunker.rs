@@ -1,16 +1,19 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use crate::config::{Config, SizeUnit, TokenizerKind, VALID_HEADING_KEYS};
-use crate::error::Result;
+use crate::error::{Md2RagError, Result};
 use crate::input::{discover_inputs, read_input, InputSource};
 use crate::model::{
-    content_hash, deterministic_chunk_id, Chunk, ChunkMetadata, FileInspectSummary, InspectReport,
-    STDIN_SOURCE,
+    content_hash, deterministic_chunk_id_with_occurrence, Chunk, ChunkMetadata, FileInspectSummary,
+    InspectReport, STDIN_SOURCE,
 };
 use crate::parser::{parse_document, PageMarker, ParsedDocument};
 use crate::tokenizer::{count_tokens, measure_size};
-use crate::transform::{render_context_template, transform_markdown, TemplateContext};
+use crate::transform::{
+    plan_element_policies, render_context_template, transform_slice_with_plan, PolicyPlan,
+    TemplateContext,
+};
 
 /// Chunks a single Markdown document string into embedding-ready [`Chunk`] records.
 pub fn chunk_markdown(raw: &str, source: &str, config: &Config) -> Result<Vec<Chunk>> {
@@ -36,7 +39,8 @@ pub fn chunk_inputs(specs: &[String], config: &Config) -> Result<Vec<Chunk>> {
 
     for source in &sources {
         let raw = read_input(source)?;
-        let parsed = parse_document(&raw)?;
+        let parsed = parse_document(&raw)
+            .map_err(|err| attach_parse_source(err, source.display_source()))?;
         let chunks = chunk_parsed_document(
             &parsed,
             source.display_source(),
@@ -105,7 +109,8 @@ fn inspect_markdown_source(
     source: &InputSource,
     config: &Config,
 ) -> Result<FileInspectSummary> {
-    let parsed = parse_document(raw)?;
+    let parsed =
+        parse_document(raw).map_err(|err| attach_parse_source(err, source.display_source()))?;
     let title = resolve_title(&parsed, source.file_stem().as_deref(), config);
     let chunks = chunk_parsed_document(
         &parsed,
@@ -147,10 +152,20 @@ fn inspect_markdown_source(
     })
 }
 
+fn attach_parse_source(err: Md2RagError, source: &str) -> Md2RagError {
+    match err {
+        Md2RagError::Parse(msg) => Md2RagError::Parse(format!("in '{source}': {msg}")),
+        other => other,
+    }
+}
+
 #[derive(Debug)]
 struct Section {
     raw_start: usize,
     raw_end: usize,
+    /// Absolute byte offset in `parsed.body` where the section's opening heading ends
+    /// (set only when the section starts with a heading and `include_heading_in_text` is true).
+    heading_end: Option<usize>,
     headings: BTreeMap<String, String>,
     heading_path: Vec<String>,
     initial_page: Option<u32>,
@@ -169,10 +184,28 @@ fn chunk_parsed_document(
         BTreeMap::new()
     };
 
+    let policy_plan = plan_element_policies(parsed.body, &config.transform);
     let sections = build_sections(parsed, config);
     let mut chunks = Vec::new();
+    let mut heading_occurrences: HashMap<Vec<String>, usize> = HashMap::new();
 
     for section in sections {
+        // When filter_empty is active, skip heading-only stub sections that have no body content
+        // after their opening heading (their titles are already preserved in child heading_path).
+        if config.chunk.filter_empty {
+            if let Some(heading_end) = section.heading_end {
+                let body_after_heading = transform_slice_with_plan(
+                    parsed.body,
+                    heading_end..section.raw_end,
+                    &policy_plan,
+                    &config.transform,
+                );
+                if body_after_heading.trim().is_empty() {
+                    continue;
+                }
+            }
+        }
+
         let raw_slice = &parsed.body[section.raw_start..section.raw_end];
         let internal_markers: Vec<PageMarker> = parsed
             .page_markers
@@ -181,8 +214,14 @@ fn chunk_parsed_document(
             .filter(|m| m.span_start >= section.raw_start && m.span_end <= section.raw_end)
             .collect();
 
-        let (transformed_body, page_transitions) =
-            transform_section_with_pages(raw_slice, section.raw_start, &internal_markers, config);
+        let (transformed_body, page_transitions) = transform_section_with_pages(
+            parsed.body,
+            section.raw_start,
+            section.raw_end,
+            &internal_markers,
+            &policy_plan,
+            config,
+        );
 
         if config.chunk.filter_empty && transformed_body.trim().is_empty() {
             continue;
@@ -216,6 +255,15 @@ fn chunk_parsed_document(
             continue;
         }
 
+        let occurrence = {
+            let entry = heading_occurrences
+                .entry(section.heading_path.clone())
+                .or_insert(0);
+            let current = *entry;
+            *entry += 1;
+            current
+        };
+
         let raw_trimmed = raw_slice.trim();
 
         for (chunk_index, sub) in non_empty_slices.into_iter().enumerate() {
@@ -248,7 +296,12 @@ fn chunk_parsed_document(
                 None
             };
 
-            let id = deterministic_chunk_id(source, &section.heading_path, chunk_index);
+            let id = deterministic_chunk_id_with_occurrence(
+                source,
+                &section.heading_path,
+                occurrence,
+                chunk_index,
+            );
             let hash = content_hash(&final_text);
             let token_count = count_tokens(&final_text, config.chunk.tokenizer)?;
             let char_count = final_text.chars().count();
@@ -324,6 +377,7 @@ fn build_sections(parsed: &ParsedDocument<'_>, config: &Config) -> Vec<Section> 
         return vec![Section {
             raw_start: 0,
             raw_end: parsed.body.len(),
+            heading_end: None,
             headings: BTreeMap::new(),
             heading_path: Vec::new(),
             initial_page: active_page_at(&parsed.page_markers, 0),
@@ -337,6 +391,7 @@ fn build_sections(parsed: &ParsedDocument<'_>, config: &Config) -> Vec<Section> 
         sections.push(Section {
             raw_start: 0,
             raw_end: first_heading_start,
+            heading_end: None,
             headings: BTreeMap::new(),
             heading_path: Vec::new(),
             initial_page: active_page_at(&parsed.page_markers, 0),
@@ -362,10 +417,10 @@ fn build_sections(parsed: &ParsedDocument<'_>, config: &Config) -> Vec<Section> 
             }
         }
 
-        let raw_start = if config.chunk.include_heading_in_text {
-            heading.span.start
+        let (raw_start, heading_end) = if config.chunk.include_heading_in_text {
+            (heading.span.start, Some(heading.span.end))
         } else {
-            heading.span.end
+            (heading.span.end, None)
         };
         let raw_end = split_headings
             .get(idx + 1)
@@ -376,6 +431,7 @@ fn build_sections(parsed: &ParsedDocument<'_>, config: &Config) -> Vec<Section> 
         sections.push(Section {
             raw_start,
             raw_end,
+            heading_end,
             headings: headings_map,
             heading_path,
             initial_page,
@@ -397,33 +453,47 @@ fn active_page_at(markers: &[PageMarker], byte_offset: usize) -> Option<u32> {
     active
 }
 
-/// Transforms a raw section while preserving exact byte offsets in the transformed output where
-/// any internal `<!-- page: N -->` markers transition the active page number.
+/// Transforms a raw section using the document-wide [`PolicyPlan`] while preserving exact byte
+/// offsets in the transformed output where internal `<!-- page: N -->` markers transition the
+/// active page number.
 fn transform_section_with_pages(
-    raw_slice: &str,
-    section_base_offset: usize,
+    full_body: &str,
+    raw_start: usize,
+    raw_end: usize,
     internal_markers: &[PageMarker],
+    policy_plan: &PolicyPlan,
     config: &Config,
 ) -> (String, Vec<(usize, u32)>) {
     if internal_markers.is_empty() {
-        return (transform_markdown(raw_slice, &config.transform), Vec::new());
+        return (
+            transform_slice_with_plan(
+                full_body,
+                raw_start..raw_end,
+                policy_plan,
+                &config.transform,
+            ),
+            Vec::new(),
+        );
     }
 
     // Split on internal page markers when they occur between blocks, transforming each
-    // segment so we track exact page transition offsets in the resulting text.
+    // segment against the document-wide policy plan so we track exact page transition offsets
+    // while still resolving cross-section reference links.
     let mut joined = String::new();
     let mut transitions: Vec<(usize, u32)> = Vec::new();
-    let mut cursor = 0usize;
+    let mut cursor = raw_start;
 
     for marker in internal_markers {
-        let rel_start = marker.span_start.saturating_sub(section_base_offset);
-        let rel_end = marker.span_end.saturating_sub(section_base_offset);
-        if rel_start < cursor || rel_end > raw_slice.len() {
+        if marker.span_start < cursor || marker.span_end > raw_end {
             continue;
         }
 
-        let segment_raw = &raw_slice[cursor..rel_start];
-        let segment_transformed = transform_markdown(segment_raw, &config.transform);
+        let segment_transformed = transform_slice_with_plan(
+            full_body,
+            cursor..marker.span_start,
+            policy_plan,
+            &config.transform,
+        );
         if !segment_transformed.is_empty() {
             if !joined.is_empty() {
                 joined.push_str("\n\n");
@@ -437,11 +507,12 @@ fn transform_section_with_pages(
             joined.len() + 2
         };
         transitions.push((transition_offset, marker.page));
-        cursor = rel_end;
+        cursor = marker.span_end;
     }
 
-    if cursor < raw_slice.len() {
-        let tail_transformed = transform_markdown(&raw_slice[cursor..], &config.transform);
+    if cursor < raw_end {
+        let tail_transformed =
+            transform_slice_with_plan(full_body, cursor..raw_end, policy_plan, &config.transform);
         if !tail_transformed.is_empty() {
             if !joined.is_empty() {
                 joined.push_str("\n\n");

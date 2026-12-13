@@ -424,6 +424,8 @@ pub struct TransformConfig {
     pub links: ElementPolicy,
     /// Policy for Markdown images.
     pub images: ElementPolicy,
+    /// Policy for raw HTML blocks and inline HTML tags.
+    pub html: ElementPolicy,
     /// Optional template wrapping chunk text (`{title}`, `{heading_path}`, `{source}`, `{page}`, `{text}`).
     pub context_template: Option<String>,
     /// Separator used when joining `heading_path` in templates.
@@ -440,6 +442,7 @@ impl Default for TransformConfig {
             tables: ElementPolicy::Keep,
             links: ElementPolicy::Flatten,
             images: ElementPolicy::Strip,
+            html: ElementPolicy::Keep,
             context_template: None,
             heading_separator: DEFAULT_HEADING_SEPARATOR.to_string(),
             normalize: NormalizeConfig::default(),
@@ -652,6 +655,7 @@ pub struct ConfigOverrides {
     pub tables: Option<ElementPolicy>,
     pub links: Option<ElementPolicy>,
     pub images: Option<ElementPolicy>,
+    pub html: Option<ElementPolicy>,
     pub context_template: Option<String>,
     pub heading_separator: Option<String>,
     pub normalize: Option<bool>,
@@ -797,6 +801,9 @@ impl Config {
         }
         if let Some(v) = env_lookup("MD2RAG_IMAGES") {
             self.transform.images = v.parse()?;
+        }
+        if let Some(v) = env_lookup("MD2RAG_HTML") {
+            self.transform.html = v.parse()?;
         }
         if let Some(v) = env_lookup("MD2RAG_CONTEXT_TEMPLATE") {
             self.transform.context_template = if v.is_empty() { None } else { Some(v) };
@@ -948,6 +955,9 @@ impl Config {
         }
         if let Some(v) = overrides.images {
             self.transform.images = v;
+        }
+        if let Some(v) = overrides.html {
+            self.transform.html = v;
         }
         if let Some(ref v) = overrides.context_template {
             self.transform.context_template = Some(v.clone());
@@ -1204,6 +1214,7 @@ code_blocks = "keep"
 tables = "keep"
 links = "flatten"
 images = "strip"
+html = "keep"
 # Optional context template wrapping each chunk. Supported placeholders:
 # {title}, {heading_path}, {source}, {page}, {text} (must contain {text}).
 # context_template = "{title} | {heading_path}\n\n{text}"

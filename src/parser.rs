@@ -61,7 +61,8 @@ pub fn parse_document(raw: &str) -> Result<ParsedDocument<'_>> {
     })
 }
 
-/// Extracts optional YAML frontmatter delimited by leading and closing `---` lines.
+/// Extracts optional YAML frontmatter delimited by a leading `---` line and a closing `---`
+/// or `...` (YAML 1.2 / Pandoc document-end) line.
 ///
 /// Fails closed with [`Md2RagError::Parse`] if the YAML is malformed or does not evaluate
 /// to a key-value mapping.
@@ -79,7 +80,7 @@ fn extract_frontmatter(input: &str) -> Result<(BTreeMap<String, serde_json::Valu
 
     for segment in after_open.split_inclusive('\n') {
         let line = segment.trim_end_matches('\n').trim_end_matches('\r');
-        if line == "---" {
+        if line == "---" || line == "..." {
             closing = Some((offset, offset + segment.len()));
             break;
         }

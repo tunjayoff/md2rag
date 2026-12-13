@@ -23,8 +23,9 @@ pub use embed::EmbeddingClient;
 pub use error::{Md2RagError, Result};
 pub use input::{discover_inputs, read_input, InputSource};
 pub use model::{
-    content_hash, deterministic_chunk_id, Chunk, ChunkMetadata, EmbedReport, EmbeddedChunk,
-    FileInspectSummary, InspectReport, UploadReport, CHUNK_ID_NAMESPACE, STDIN_SOURCE,
+    content_hash, deterministic_chunk_id, deterministic_chunk_id_with_occurrence, Chunk,
+    ChunkMetadata, EmbedReport, EmbeddedChunk, FileInspectSummary, InspectReport, UploadReport,
+    CHUNK_ID_NAMESPACE, STDIN_SOURCE,
 };
 pub use pages::{
     audit_chunk_pages, load_toc, parse_toc_str, update_chunk_pages, PageAuditOptions,
